@@ -167,6 +167,117 @@
     opacity: 0; transition: opacity .15s linear;
   }
   .hit-flash.on { opacity: 1; }
+
+  /* ---- v2: 玩家面板 / AI 状态 / 道具图标 / 提示堆叠 ---- */
+  .pp {
+    position: absolute; bottom: 18px; width: min(330px, 40vw);
+    background: linear-gradient(180deg, rgba(6,12,24,.72), rgba(6,12,24,.55));
+    border: 1px solid color-mix(in srgb, var(--c) 45%, transparent); border-radius: 14px;
+    padding: 10px 12px 10px; backdrop-filter: blur(10px);
+    box-shadow: 0 0 24px color-mix(in srgb, var(--c) 18%, transparent), 0 10px 30px rgba(0,0,0,.35);
+    text-shadow: 0 2px 8px rgba(0,0,0,.7);
+  }
+  #panelL { left: 18px; }
+  #panelR { right: 18px; }
+  body:not(.coop) #panelL { bottom: 18px; }
+  .pp.dead { filter: grayscale(.85); opacity: .7; }
+  .pp.ready { box-shadow: 0 0 30px color-mix(in srgb, var(--c) 55%, transparent); }
+  .pp-head { display: flex; justify-content: space-between; align-items: baseline; }
+  .pp-head b { color: var(--c); letter-spacing: .14em; font-size: 14px; }
+  .pp-score { color: var(--gold); font-weight: 700; font-variant-numeric: tabular-nums; font-size: 18px; }
+  .pp-row { display: flex; gap: 10px; align-items: center; margin-top: 4px; min-height: 18px; flex-wrap: wrap; }
+  .pp-row small, .pp-pow small { color: rgba(215,246,255,.55); font-size: 10px; margin-left: 4px; }
+  .heart { font-size: 16px; line-height: 1; }
+  .bomb-ic { width: 12px; height: 12px; border-radius: 50%; display: inline-block; margin-right: 2px; background: radial-gradient(circle at 40% 35%, #ffe27a, #c97a12); box-shadow: 0 0 6px rgba(255,190,60,.6); }
+  .pp-pow { font-size: 11px; letter-spacing: .12em; color: rgba(215,246,255,.8); display: flex; align-items: center; gap: 3px; }
+  .pip { width: 14px; height: 6px; border-radius: 2px; background: rgba(255,255,255,.12); display: inline-block; }
+  .pip.on { background: linear-gradient(90deg, #ffd23a, #ff8a1e); box-shadow: 0 0 6px rgba(255,200,60,.7); }
+  .pp-ult { position: relative; margin-top: 6px; height: 14px; border-radius: 7px; background: rgba(255,255,255,.08); overflow: hidden; border: 1px solid rgba(255,255,255,.12); }
+  .pp-ult i { position: absolute; inset: 0; transform-origin: left; background: linear-gradient(90deg, color-mix(in srgb, var(--c) 60%, #000), var(--c), #fff4d0); transition: transform .12s linear; }
+  .pp-ult span { position: relative; display: block; text-align: center; font-size: 10px; line-height: 14px; letter-spacing: .14em; color: #fff; }
+  .pp.ready .pp-ult i { animation: ultpulse .6s ease-in-out infinite alternate; }
+  @keyframes ultpulse { from { filter: brightness(1); } to { filter: brightness(1.6); } }
+  .pp-icons { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; min-height: 30px; }
+  .pu {
+    position: relative; width: 30px; height: 30px; border-radius: 8px;
+    border: 1px solid var(--c); background: radial-gradient(circle at 50% 35%, color-mix(in srgb, var(--c) 35%, transparent), rgba(6,12,24,.85));
+    display: flex; align-items: center; justify-content: center; overflow: hidden;
+    box-shadow: 0 0 10px color-mix(in srgb, var(--c) 40%, transparent);
+  }
+  .pu span { font-size: 15px; font-weight: 800; color: #fff; text-shadow: 0 0 8px var(--c); }
+  .pu sup { position: absolute; right: 2px; top: 0; font-size: 9px; color: var(--c); }
+  .pu sub { position: absolute; right: 2px; bottom: 4px; font-size: 8px; color: rgba(255,255,255,.85); }
+  .pu em { position: absolute; left: 0; bottom: 0; height: 3px; width: 100%; background: var(--c); transform-origin: left; }
+  .pp-down { display: none; margin-top: 6px; color: #ff8aa8; font-size: 12px; letter-spacing: .14em; text-align: center; }
+  #aiDock { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; gap: 10px; }
+  .ai-chip {
+    min-width: 132px; padding: 6px 10px; border-radius: 10px; background: rgba(6,12,24,.62);
+    border: 1px solid color-mix(in srgb, var(--c) 50%, transparent); font-size: 11px; letter-spacing: .1em;
+  }
+  .ai-chip b { color: var(--c); display: block; }
+  .ai-chip i { display: block; height: 5px; border-radius: 3px; background: rgba(255,255,255,.1); margin: 4px 0 3px; overflow: hidden; }
+  .ai-chip i em { display: block; height: 100%; background: var(--c); transition: width .2s; }
+  .ai-chip span { color: rgba(215,246,255,.7); }
+  .ai-chip.ko { opacity: .55; }
+  #toasts { position: absolute; top: 18%; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none; }
+  .toast {
+    position: static; transform: translateY(-6px); display: flex; align-items: center; gap: 10px;
+    font-size: 17px; letter-spacing: .12em; color: #fff; padding: 6px 16px; border-radius: 999px;
+    background: linear-gradient(90deg, transparent, rgba(6,12,24,.7) 15%, rgba(6,12,24,.7) 85%, transparent);
+    text-shadow: 0 0 18px var(--c), 0 3px 10px #000; opacity: 0; transition: opacity .25s ease, transform .25s ease; white-space: nowrap;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+  .toast .ti { width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--c); display: inline-flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 800; color: var(--c); box-shadow: 0 0 12px var(--c); }
+  #btnUlt {
+    position: absolute; right: 104px; bottom: 30px; width: 58px; height: 58px; border-radius: 50%;
+    border: 1px solid rgba(255,179,71,.6); background: radial-gradient(circle at 35% 30%, rgba(255,200,120,.35), rgba(30,10,0,.7));
+    color: #ffb347; font-family: inherit; font-size: 13px; letter-spacing: .1em; pointer-events: auto;
+  }
+  body.coop #btnBomb, body.coop #btnUlt { display: none; }
+  body:not(.coop) #panelR { display: none !important; }
+  @media (pointer: fine) { #btnBomb, #btnUlt { display: none; } }
+  .menu-opts { display: grid; grid-template-columns: auto auto; gap: 12px 14px; align-items: center; margin-top: 28px; color: rgba(215,246,255,.75); font-size: 13px; letter-spacing: .2em; }
+  .menu-opts > span { text-align: right; }
+  @media (min-width: 980px) { .menu-opts { grid-template-columns: auto auto auto auto; } }
+  @media (max-height: 860px) {
+    .screen h1 { font-size: clamp(40px, 7vw, 72px); }
+    .screen .subtitle { margin: 4px 0 20px; }
+    .menu-opts { margin-top: 18px; gap: 9px 12px; }
+    .help { margin-top: 14px; line-height: 1.7; }
+    .hint { margin-top: 6px; }
+  }
+  .hint { margin-top: 10px; font-size: 12px; letter-spacing: .2em; color: var(--cyan); opacity: .85; min-height: 16px; text-align: center; }
+  .help b { color: var(--gold); font-weight: 600; }
+  .help kbd { font-family: inherit; font-size: 11px; padding: 1px 6px; border-radius: 4px; border: 1px solid rgba(215,246,255,.35); background: rgba(255,255,255,.06); }
+  /* ---- v3: 机库 / 护眼设置 ---- */
+  .menu-actions { display: flex; gap: 12px; align-items: center; }
+  .menu-actions .btn-ghost { margin-top: 0; }
+  #craftHint { color: rgba(244,210,122,.85); }
+  .hangar { width: min(980px, 96vw); max-height: 94vh; overflow: auto; }
+  .hangar-top { display: flex; justify-content: center; margin: 6px 0 14px; }
+  .hangar-body { display: grid; grid-template-columns: 1.35fr 1fr; gap: 18px; align-items: stretch; }
+  .hangar-view { position: relative; border-radius: 16px; overflow: hidden; min-height: 300px;
+    background: radial-gradient(ellipse at 50% 70%, rgba(92,225,255,.16), rgba(6,12,24,.2) 60%), linear-gradient(180deg, rgba(20,34,60,.65), rgba(4,8,16,.85));
+    border: 1px solid rgba(92,225,255,.22); }
+  .hangar-view canvas { display: block; width: 100%; height: 100%; position: absolute; inset: 0; }
+  .hv-name { position: absolute; left: 16px; top: 12px; font-size: 30px; letter-spacing: .3em; color: #fff6d8; text-shadow: 0 2px 12px rgba(0,0,0,.7); }
+  .hv-name small { display: block; font-size: 11px; letter-spacing: .5em; color: var(--cyan); margin-top: 2px; }
+  .hangar-info { display: flex; flex-direction: column; gap: 10px; }
+  .hi-role { color: var(--gold); letter-spacing: .3em; font-size: 14px; }
+  .hi-desc { color: rgba(215,246,255,.8); font-size: 13px; line-height: 1.8; min-height: 46px; }
+  .stat-row { display: grid; grid-template-columns: 44px 1fr 38px; align-items: center; gap: 8px; font-size: 12px; letter-spacing: .15em; color: rgba(215,246,255,.75); }
+  .stat-row .bar { height: 8px; border-radius: 6px; background: rgba(255,255,255,.08); overflow: hidden; }
+  .stat-row .bar i { display: block; height: 100%; background: linear-gradient(90deg, #2a7cff, #5ce1ff); border-radius: 6px; transition: width .25s ease; }
+  .stat-row b { color: var(--ice); font-weight: 600; text-align: right; }
+  .craft-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin: 14px 0 6px; }
+  .craft-card { font-family: inherit; color: var(--ice); background: rgba(8,18,36,.7); border: 1px solid rgba(92,225,255,.2); border-radius: 12px; padding: 6px 4px 8px; cursor: pointer; text-align: center; }
+  .craft-card img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; display: block; border-radius: 8px; background: rgba(0,0,0,.25); }
+  .craft-card b { display: block; letter-spacing: .25em; margin-top: 4px; font-size: 14px; }
+  .craft-card span { display: block; font-size: 10px; color: rgba(215,246,255,.6); letter-spacing: .1em; }
+  .craft-card.on { border-color: var(--gold); box-shadow: 0 0 0 1px rgba(244,210,122,.4), 0 0 18px rgba(244,210,122,.18); }
+  .craft-card .tag { font-size: 10px; color: var(--gold); min-height: 14px; }
+  @media (max-width: 760px) { .hangar-body { grid-template-columns: 1fr; } .hangar-view { min-height: 220px; } .craft-grid { grid-template-columns: repeat(3, 1fr); } }
+  @media (max-width: 720px) { .pp { width: 46vw; padding: 7px 8px; } .pu { width: 24px; height: 24px; } #aiDock { bottom: auto; top: 86px; } }
 </style>
 <script type="importmap">
 {
@@ -185,7 +296,7 @@
   <div class="overlay" id="hud">
     <div class="hud-top">
       <div class="stat-block">
-        <div class="label">得分</div>
+        <div class="label">团队得分</div>
         <div class="value" id="scoreVal">0</div>
         <div class="sub">最高 <span id="bestVal">0</span></div>
       </div>
@@ -198,32 +309,87 @@
       </div>
       <div class="right-col">
         <button class="chip" id="btnPause" type="button">暂停</button>
-        <div class="icon-row" id="livesRow" title="生命"></div>
-        <div class="icon-row" id="bombsRow" title="炸弹"></div>
         <div class="sub" style="color:var(--gold)" id="coinVal">金币 0</div>
       </div>
     </div>
-    <div class="weapon-dock" id="weaponDock"></div>
-    <div class="toast" id="toast"></div>
+    <div class="pp" id="panelL"></div>
+    <div class="pp" id="panelR"></div>
+    <div id="aiDock"></div>
+    <div id="toasts"></div>
+    <button id="btnUlt" type="button">大招</button>
     <button id="btnBomb" type="button">炸弹<span id="bombCount">3</span></button>
   </div>
 
   <div class="screen" id="menu">
     <h1>飞机大战</h1>
     <div class="subtitle">苍 穹 征 途</div>
-    <button class="btn-main" id="btnStart" type="button">开始游戏</button>
-    <div class="quality-row">
+    <div class="menu-actions">
+      <button class="btn-main" id="btnStart" type="button">开始游戏</button>
+      <button class="btn-ghost" id="btnHangar" type="button">机库 · 选择战机</button>
+    </div>
+    <div class="menu-opts">
+      <span>模式</span>
+      <div class="seg" id="modeSeg">
+        <button type="button" data-m="1">单人</button>
+        <button type="button" data-m="2">双人</button>
+      </div>
+      <span>AI队友</span>
+      <div class="seg" id="aiSeg">
+        <button type="button" data-ai="0">0</button>
+        <button type="button" data-ai="1">1 · 青鸾</button>
+        <button type="button" data-ai="2">2 · 青鸾+紫电</button>
+      </div>
       <span>画质</span>
       <div class="seg" id="qualitySeg">
+        <button type="button" data-q="ultra">极致</button>
         <button type="button" data-q="high">高</button>
         <button type="button" data-q="medium">中</button>
         <button type="button" data-q="low">低</button>
       </div>
+      <span>屏幕震动</span>
+      <div class="seg" id="shakeSeg">
+        <button type="button" data-v="on">开（柔和）</button>
+        <button type="button" data-v="off">关</button>
+      </div>
+      <span>闪光效果</span>
+      <div class="seg" id="flashSeg">
+        <button type="button" data-v="weak">弱</button>
+        <button type="button" data-v="off">关</button>
+      </div>
     </div>
-    <div class="help">
-      方向键 / WASD / 鼠标拖拽 / 触摸滑动 移动战机<br/>
-      自动射击 · 空格亦可开火 · B 或右下按钮投掷炸弹<br/>
-      P / Esc 暂停 · 击败关底首领后可在补给站强化装备
+    <div class="hint" id="craftHint"></div>
+    <div class="hint" id="modeHint"></div>
+    <div class="hint" id="qualityHint" style="margin-top:4px;color:rgba(244,210,122,.85)"></div>
+    <div class="help" id="help1">
+      <b>单人</b>：<kbd>WASD</kbd> / 方向键 / 鼠标拖拽 / 触摸 移动 · 自动射击（按住 <kbd>空格</kbd> 集中火力）<br/>
+      <kbd>Q</kbd> / <kbd>B</kbd> 炸弹 · <kbd>E</kbd> 大招 · <kbd>P</kbd> / <kbd>Esc</kbd> 暂停 · 支持手柄<br/>
+      23 种道具 · 5 级火力 · 6 架可选战机 · 14 种敌机<br/>击败关底首领后可在补给站强化装备 · 「机库」中可为 P1 / P2 分别选机
+    </div>
+    <div class="help" id="help2" style="display:none">
+      <b>P1</b>：<kbd>WASD</kbd> 移动 · <kbd>空格</kbd> 集中火力 · <kbd>Q</kbd> 炸弹 · <kbd>E</kbd> 大招（鼠标/触摸亦可控制 P1）<br/>
+      <b>P2</b>：方向键 移动 · <kbd>Enter</kbd>/<kbd>小键盘0</kbd> 集中火力 · <kbd>右Shift</kbd>/<kbd>小键盘1</kbd> 炸弹 · <kbd>/</kbd>/<kbd>小键盘2</kbd> 大招<br/>
+      两个手柄自动分配给 P1 / P2 · 双方全部阵亡才会结束 · 「复活之心」或进入下一关可复活队友
+    </div>
+  </div>
+
+  <div class="screen hidden" id="hangar">
+    <div class="panel hangar">
+      <h2>机 库</h2>
+      <div class="hangar-top"><div class="seg" id="hangarWho">
+        <button type="button" data-who="p1">P1 战机</button>
+        <button type="button" data-who="p2">P2 战机</button>
+      </div></div>
+      <div class="hangar-body">
+        <div class="hangar-view"><canvas id="hangarCanvas"></canvas><div class="hv-name" id="hvName"></div></div>
+        <div class="hangar-info">
+          <div class="hi-role" id="hiRole"></div>
+          <div class="hi-desc" id="hiDesc"></div>
+          <div id="hiStats"></div>
+          <div class="hi-desc" style="min-height:0;font-size:12px;color:rgba(244,210,122,.8)">全部战机均已解锁 · AI 队友会自动驾驶其余机型</div>
+        </div>
+      </div>
+      <div class="craft-grid" id="craftGrid"></div>
+      <div style="text-align:center;margin-top:10px"><button class="btn-main" id="btnHangarOk" type="button">确 定</button></div>
     </div>
   </div>
 

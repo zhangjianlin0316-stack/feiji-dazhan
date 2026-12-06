@@ -3,141 +3,340 @@ import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
+import { SMAAPass } from "three/addons/postprocessing/SMAAPass.js";
+import { FXAAShader } from "three/addons/shaders/FXAAShader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { SFX } from "./audio.js";
 import { FX } from "./fx.js";
 import { World, LEVELS } from "./world.js";
+import { makeCinematicShader } from "./post.js";
 import {
-  createPlayerJet, createWingman, createScout, createFighter, createGunship,
+  createJet, createWingman, createScout, createFighter, createGunship,
   createDrone, createSaucer, createTurret,
   createBossSkyCarrier, createBossLeviathan, createBossVolcano,
   createBossDreadnought, createBossCore,
   createPickup, createCoin, createBullet, createMissile,
-  createLaserBeam, createShieldMesh, PICKUP_STYLE
+  createLaserBeam, createShieldMesh, createBlade, createPlasma, createBlackHole,
+  createMirrorGhost, createUltBeam, PICKUP_STYLE, createEnemyBullet
 } from "./models.js";
+import { compactModel,
+  AIRCRAFT, AIRCRAFT_BY_ID, buildAircraft, enrichBoss,
+  enemyScout, enemyFighter, enemyInterceptor, enemyBomber, enemyHeli, enemyGunship, enemyDrone,
+  enemyShip, enemyLavaTurret, enemyWyrm, enemyStarBat, enemySaucer, enemyHullTurret, enemyVoidRay
+} from "./aircraft.js";
 
 const STORAGE_BEST = "feiji-dazhan-best";
 const STORAGE_Q = "feiji-dazhan-quality";
-const XBOUND = 16;
+const STORAGE_MODE = "feiji-dazhan-mode";
+const STORAGE_SET = "feiji-dazhan-settings";
+const STORAGE_CRAFT = "feiji-dazhan-aircraft";
+const QUALITIES = ["ultra", "high", "medium", "low"];
+const XBOUND = 16.5;
 const YMIN = -3.5, YMAX = 13;
-const PICKUP_TYPES = ["spread", "laser", "missile", "shield", "wingman", "bomb", "life", "slow", "magnet"];
+const PICKUP_TYPES = Object.keys(PICKUP_STYLE);
+const PICKUP_WEIGHT = {
+  power: 10, spread: 6, laser: 5, missile: 5, shield: 6, wingman: 4, bomb: 5, life: 2.5, slow: 3, magnet: 4,
+  chain: 5, plasma: 5, blades: 5, freeze: 4, flame: 4, blackhole: 3, mirror: 4, star: 2.5, double: 4,
+  rapid: 5, reflect: 4, ult: 4, revive: 1.5
+};
+const AI_MAX_HP = 4;
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const rand = (a, b) => a + Math.random() * (b - a);
 const irand = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
 const pick = (a) => a[(Math.random() * a.length) | 0];
+const lerp = THREE.MathUtils.lerp;
+const hex = (c) => "#" + c.toString(16).padStart(6, "0");
 
-function loadBest() {
-  try { return parseInt(localStorage.getItem(STORAGE_BEST) || "0", 10) || 0; } catch { return 0; }
-}
-function saveBest(v) {
-  try { localStorage.setItem(STORAGE_BEST, String(v)); } catch { /* ignore */ }
+function loadBest() { try { return parseInt(localStorage.getItem(STORAGE_BEST) || "0", 10) || 0; } catch { return 0; } }
+function saveBest(v) { try { localStorage.setItem(STORAGE_BEST, String(v)); } catch { /* ignore */ } }
+function autoQuality() {
+  const coarse = window.matchMedia && matchMedia("(pointer: coarse)").matches;
+  const cores = navigator.hardwareConcurrency || 4;
+  const mem = navigator.deviceMemory || 4;
+  const dpr = window.devicePixelRatio || 1;
+  const px = (screen.width || innerWidth) * (screen.height || innerHeight) * dpr * dpr;
+  if (coarse) return cores >= 8 && mem >= 6 ? "medium" : "low";
+  if (cores >= 8 && mem >= 8 && px >= 3840 * 2160 * 0.85) return "ultra";
+  if (cores >= 4) return "high";
+  return "medium";
 }
 function loadQ() {
-  try { return localStorage.getItem(STORAGE_Q) || "high"; } catch { return "high"; }
+  try { const q = localStorage.getItem(STORAGE_Q); if (QUALITIES.includes(q)) return q; } catch { /* ignore */ }
+  return autoQuality();
 }
-function saveQ(q) {
-  try { localStorage.setItem(STORAGE_Q, q); } catch { /* ignore */ }
+function saveQ(q) { try { localStorage.setItem(STORAGE_Q, q); } catch { /* ignore */ } }
+function loadMode() {
+  try { const m = JSON.parse(localStorage.getItem(STORAGE_MODE) || "{}"); return { players: m.players === 2 ? 2 : 1, ai: [0, 1, 2].includes(m.ai) ? m.ai : 1 }; } catch { return { players: 1, ai: 1 }; }
 }
+function saveMode() { try { localStorage.setItem(STORAGE_MODE, JSON.stringify(mode)); } catch { /* ignore */ } }
+/* 护眼设置：屏幕震动 开/关，闪光效果 弱/关（默认柔和） */
+function loadSettings() {
+  try { const v = JSON.parse(localStorage.getItem(STORAGE_SET) || "{}"); return { shake: v.shake === "off" ? "off" : "on", flash: v.flash === "off" ? "off" : "weak" }; } catch { return { shake: "on", flash: "weak" }; }
+}
+function saveSettings() { try { localStorage.setItem(STORAGE_SET, JSON.stringify(settings)); } catch { /* ignore */ } }
+const settings = loadSettings();
+/* 机库：玩家战机选择 */
+const AI_CRAFT = { ai1: "mirage", ai2: "thunder" };
+function loadCraft() {
+  try { const v = JSON.parse(localStorage.getItem(STORAGE_CRAFT) || "{}"); return { p1: AIRCRAFT_BY_ID[v.p1] ? v.p1 : "falcon", p2: AIRCRAFT_BY_ID[v.p2] ? v.p2 : "dragon" }; } catch { return { p1: "falcon", p2: "dragon" }; }
+}
+function saveCraft() { try { localStorage.setItem(STORAGE_CRAFT, JSON.stringify(craft)); } catch { /* ignore */ } }
+const craft = loadCraft();
 
+/* ---------------- renderer ---------------- */
 const wrap = $("canvas-wrap");
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(58, 1, 0.2, 2000);
-const renderer = new THREE.WebGLRenderer({
-  antialias: true,
-  powerPreference: "high-performance",
-  alpha: false,
-  stencil: false
-});
+const camera = new THREE.PerspectiveCamera(58, 1, 0.2, 2600);
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance", alpha: false, stencil: false });
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.05;
+renderer.toneMappingExposure = 0.92;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.setClearColor(0x02040c, 1);
 wrap.appendChild(renderer.domElement);
 
-let composer = null;
-let bloomPass = null;
+// PBR 环境反射（PMREM）
+let envTex = null;
+try {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  pmrem.dispose();
+} catch (err) { console.warn("PMREM disabled", err); }
+
+/** 只给金属战机 / 道具 / 首领挂 PBR 环境反射，地形保持原有光照 */
+function applyEnv(obj, k = 0.6) {
+  if (!envTex) return;
+  obj.traverse((o) => {
+    if (!o.isMesh || !o.material) return;
+    const m = o.material;
+    if (m.isMeshStandardMaterial && !m.transparent) { m.envMap = envTex; m.envMapIntensity = k * (m.isMeshPhysicalMaterial ? 1 : 0.7); }
+    else if (m.isMeshPhysicalMaterial) { m.envMap = envTex; m.envMapIntensity = k * 1.4; }
+  });
+}
+
+let composer = null, bloomPass = null, cinePass = null, fxaaPass = null, smaaPass = null;
 let quality = loadQ();
-if (!["high", "medium", "low"].includes(quality)) quality = "high";
+let mode = loadMode();
 
 function currentDpr() {
   const d = window.devicePixelRatio || 1;
+  if (quality === "ultra") return Math.min(3, Math.max(d, 3840 / Math.max(1, window.innerWidth)));
   if (quality === "high") return Math.min(d, 2.5);
   if (quality === "medium") return Math.min(d, 1.5);
   return 1;
 }
 
 function rebuildComposer() {
-  if (composer) {
-    composer.dispose();
-    composer = null;
-    bloomPass = null;
-  }
+  if (composer) { composer.dispose(); composer = null; }
+  bloomPass = cinePass = fxaaPass = smaaPass = null;
   if (quality === "low") return;
   try {
-    composer = new EffectComposer(renderer);
+    const w = window.innerWidth, h = window.innerHeight, pr = currentDpr();
+    let rt;
+    if (quality === "ultra") {
+      rt = new THREE.WebGLRenderTarget(Math.floor(w * pr), Math.floor(h * pr), { type: THREE.HalfFloatType, samples: 4 });
+    }
+    composer = new EffectComposer(renderer, rt);
+    composer.setPixelRatio(pr);
     composer.addPass(new RenderPass(scene, camera));
-    const w = window.innerWidth, h = window.innerHeight;
-    const str = quality === "high" ? 0.46 : 0.3;
-    bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), str, 0.38, 0.86);
+    // 护眼：辉光阈值提高、强度降低，只让真正的高光发光
+    const str = quality === "ultra" ? 0.24 : quality === "high" ? 0.22 : 0.18;
+    bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), str, 0.32, 1.0);
     composer.addPass(bloomPass);
+    if (quality === "ultra" || quality === "high") {
+      cinePass = new ShaderPass(makeCinematicShader(quality === "ultra" ? 64 : 28));
+      cinePass.uniforms.uRays.value = quality === "ultra" ? 0.38 : 0.28;
+      cinePass.uniforms.uFlare.value = quality === "ultra" ? 0.16 : 0.1;
+      cinePass.uniforms.uCA.value = quality === "ultra" ? 0.0006 : 0.0004;
+      cinePass.uniforms.uVignette.value = 0.3;
+      composer.addPass(cinePass);
+    }
     composer.addPass(new OutputPass());
+    if (quality === "ultra") {
+      smaaPass = new SMAAPass(w * pr, h * pr);
+      composer.addPass(smaaPass);
+    } else {
+      fxaaPass = new ShaderPass(FXAAShader);
+      composer.addPass(fxaaPass);
+    }
+    composer.setSize(w, h);
+    if (fxaaPass) fxaaPass.material.uniforms.resolution.value.set(1 / (w * pr), 1 / (h * pr));
   } catch (err) {
-    console.warn("Bloom disabled:", err);
+    console.warn("Post-processing disabled:", err);
     composer = null;
   }
 }
 
 function resize() {
-  const w = Math.max(1, window.innerWidth);
-  const h = Math.max(1, window.innerHeight);
+  const w = Math.max(1, window.innerWidth), h = Math.max(1, window.innerHeight);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
   renderer.setPixelRatio(currentDpr());
   renderer.setSize(w, h, false);
   if (composer) {
-    if (composer.setPixelRatio) composer.setPixelRatio(currentDpr());
+    composer.setPixelRatio(currentDpr());
     composer.setSize(w, h);
+    if (fxaaPass) fxaaPass.material.uniforms.resolution.value.set(1 / (w * currentDpr()), 1 / (h * currentDpr()));
   }
+  if (cinePass) cinePass.uniforms.uAspect.value = w / h;
 }
 window.addEventListener("resize", resize);
 
 function applyQuality(q) {
+  if (!QUALITIES.includes(q)) q = "high";
   quality = q;
   saveQ(q);
-  renderer.shadowMap.enabled = q === "high";
-  renderer.antialias = q !== "low";
+  renderer.shadowMap.enabled = q === "high" || q === "ultra";
+  renderer.shadowMap.type = q === "ultra" ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+  fx.setBudget(q === "ultra" ? 1.4 : q === "high" ? 1 : q === "medium" ? 0.75 : 0.5);
   resize();
   rebuildComposer();
-  world?.setQuality(q);
-  document.querySelectorAll("#qualitySeg button").forEach((b) => {
-    b.classList.toggle("on", b.dataset.q === q);
-  });
+  world.setQuality(q);
+  if (state === "menu") world.build(level, q);
+  // 极致：开启清漆 + 薄膜干涉；中/低：关闭清漆以保证帧率
+  tuneMaterials(scene, q);
+  document.querySelectorAll("#qualitySeg button").forEach((b) => b.classList.toggle("on", b.dataset.q === q));
+  const lbl = { ultra: "极致 · 原生 4K · 体积光 · 实时阴影", high: "高 · 辉光 · 体积光", medium: "中 · 均衡", low: "低 · 流畅优先" }[q];
+  if ($("qualityHint")) $("qualityHint").textContent = lbl;
 }
 
 const fx = new FX(scene);
 const world = new World(scene);
 
-const playerMesh = createPlayerJet();
-scene.add(playerMesh);
-const playerFill = new THREE.PointLight(0xfff2dc, 2.6, 28, 2);
-playerFill.position.set(0, 2.2, 3.5);
-playerMesh.add(playerFill);
-const playerRim = new THREE.PointLight(0x88ddff, 1.4, 18, 2);
-playerRim.position.set(0, 0.4, -3);
-playerMesh.add(playerRim);
-const laserBeam = createLaserBeam();
-playerMesh.add(laserBeam);
-const shieldMesh = createShieldMesh();
-playerMesh.add(shieldMesh);
+/* ---------------- pilots ---------------- */
+const PILOT_DEFS = {
+  p1: { name: "P1 · 苍穹", short: "P1", scheme: "p1", color: 0x5ce1ff, bullet: 0x66ffff, human: true, lights: true },
+  p2: { name: "P2 · 赤霄", short: "P2", scheme: "p2", color: 0xff9a3a, bullet: 0xffb066, human: true, lights: true },
+  ai1: { name: "AI · 青鸾", short: "青鸾", scheme: "ai1", color: 0x5dffb2, bullet: 0x7dffc8, human: false, lights: false },
+  ai2: { name: "AI · 紫电", short: "紫电", scheme: "ai2", color: 0xd38bff, bullet: 0xe0a8ff, human: false, lights: false }
+};
 
-const wingmenMeshes = [createWingman(), createWingman()];
-wingmenMeshes.forEach((w) => { w.visible = false; scene.add(w); });
+function craftIdOf(id) {
+  if (id === "p1" || id === "p2") return craft[id];
+  const used = new Set([craft.p1, mode.players === 2 ? craft.p2 : null]);
+  if (id === "ai2") used.add(craftIdOf("ai1"));
+  if (!used.has(AI_CRAFT[id])) return AI_CRAFT[id];
+  return AIRCRAFT.find((a) => !used.has(a.id)).id;
+}
+function tuneMaterials(obj, q = quality) {
+  obj.traverse((o) => {
+    if (!o.material) return;
+    (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => {
+      if (m.isMeshPhysicalMaterial) {
+        if (m.userData.cc == null) { m.userData.cc = m.clearcoat; m.userData.ir = m.iridescence; }
+        m.clearcoat = q === "low" || q === "medium" ? 0 : m.userData.cc;
+        m.iridescence = q === "ultra" ? m.userData.ir : 0;
+      }
+      m.needsUpdate = true;
+    });
+  });
+}
+/** 为飞行员装配机体（容器 p.mesh 不变，替换内部模型） */
+function setPilotCraft(p) {
+  const id = craftIdOf(p.id);
+  if (p.model && p.craftId === id) return;
+  if (p.model) p.mesh.remove(p.model);
+  const model = compactModel(buildAircraft(id, p.id, { lights: p.def.lights }));
+  applyEnv(model, 0.55);
+  tuneMaterials(model);
+  p.mesh.add(model);
+  p.model = model;
+  p.craftId = id;
+  p.parts = null;
+  p.craft = AIRCRAFT_BY_ID[id];
+  p.ghostMats = [];
+  model.traverse((o) => { if (o.isMesh && o.material && !o.material.transparent) p.ghostMats.push(o.material); });
+  p.ghost = false;
+}
+function setGhost(p, on, a = 1) {
+  if (p.ghost !== on) {
+    for (const m of p.ghostMats) { m.transparent = on; m.depthWrite = true; if (!on) m.opacity = 1; m.needsUpdate = true; }
+    p.ghost = on;
+  }
+  if (on) for (const m of p.ghostMats) m.opacity = a;
+}
+
+function makePilot(id) {
+  const def = PILOT_DEFS[id];
+  const mesh = new THREE.Group();
+  if (!def.human) mesh.scale.setScalar(0.78);
+  scene.add(mesh);
+  if (id === "p1") {
+    const fill = new THREE.PointLight(0xfff2dc, 2.6, 28, 2);
+    fill.position.set(0, 2.2, 3.5);
+    mesh.add(fill);
+  }
+  const laserBeam = createLaserBeam();
+  mesh.add(laserBeam);
+  const shieldMesh = createShieldMesh();
+  mesh.add(shieldMesh);
+  const ultBeam = createUltBeam(def.color);
+  mesh.add(ultBeam);
+  const blades = [0, 1, 2, 3].map(() => { const b = createBlade(def.color); b.visible = false; scene.add(b); return b; });
+  const mirrors = [0, 1].map(() => { const m = createMirrorGhost(def.color); m.visible = false; scene.add(m); return m; });
+  const wingmen = [0, 1].map(() => { const w = createWingman(); applyEnv(w, 0.5); w.visible = false; scene.add(w); return w; });
+  const p = {
+    id, def, human: def.human, mesh, laserBeam, shieldMesh, ultBeam, blades, mirrors, wingmen,
+    enabled: false, state: "alive", respawnT: 0,
+    lives: 3, hp: AI_MAX_HP, maxHp: AI_MAX_HP, bombs: 3, score: 0, kills: 0,
+    invuln: 0, shield: 0, power: 1, spread: 0, laser: 0, missile: 0, wingCount: 0,
+    timers: {}, ult: 0, ultT: 0,
+    fireCd: 0, missileCd: 0, chainCd: 0, plasmaCd: 0, shotN: 0,
+    vx: 0, vy: 0, bank: 0, pitch: 0, zOff: 0,
+    focus: false,
+    ai: { target: null, retarget: 0, goal: null, ax: 0, ay: 0, bombCd: 0, wob: Math.random() * 10 }
+  };
+  mesh.visible = false;
+  setPilotCraft(p);
+  return p;
+}
+
+const pilots = ["p1", "p2", "ai1", "ai2"].map(makePilot);
+const P = Object.fromEntries(pilots.map((p) => [p.id, p]));
+const activePilots = () => pilots.filter((p) => p.enabled && p.state === "alive");
+const humans = () => pilots.filter((p) => p.enabled && p.human);
+const aliveHumans = () => humans().filter((p) => p.state === "alive");
+
+function resetPilot(p) {
+  p.state = "alive"; p.respawnT = 0;
+  p.lives = 3; p.hp = p.maxHp = AI_MAX_HP; p.bombs = p.human ? 3 : 1; p.score = 0; p.kills = 0;
+  p.invuln = 2; p.shield = p.craft ? p.craft.armor : 0; p.power = 1; p.spread = 0; p.laser = 0; p.missile = 0; p.wingCount = 0;
+  p.timers = {}; p.ult = 0; p.ultT = 0; p.fireCd = 0; p.missileCd = 0; p.chainCd = 0; p.plasmaCd = 0;
+  p.vx = p.vy = 0;
+  p.ai.target = null; p.ai.goal = null;
+}
+
+function configurePilots() {
+  for (const p of pilots) setPilotCraft(p);
+  P.p1.enabled = true;
+  P.p2.enabled = mode.players === 2;
+  P.ai1.enabled = mode.ai >= 1;
+  P.ai2.enabled = mode.ai >= 2;
+  for (const p of pilots) {
+    p.mesh.visible = p.enabled;
+    if (!p.enabled) hideExtras(p);
+  }
+  buildHud();
+}
+
+function hideExtras(p) {
+  p.blades.forEach((b) => { b.visible = false; });
+  p.mirrors.forEach((m) => { m.visible = false; });
+  p.wingmen.forEach((w) => { w.visible = false; });
+  p.laserBeam.visible = false;
+  p.ultBeam.visible = false;
+  p.shieldMesh.visible = false;
+}
 
 const camPos = new THREE.Vector3(0, 8, 18);
+const camBase = new THREE.Vector3(0, 8, 18);
+const camLookS = new THREE.Vector3(0, 2, -30);
 const camLook = new THREE.Vector3(0, 2, -30);
+const anchor = new THREE.Vector3(0, 4, 0);
 
 let state = "menu";
 let level = 1;
@@ -147,7 +346,10 @@ let time = 0;
 let introT = 0;
 let boss = null;
 let forward = 78;
+let scrollZ = 0;
+let slowT = 0;
 let pointerActive = false;
+const team = { score: 0, coins: 0 };
 const pointer = new THREE.Vector2();
 const keys = new Set();
 const raycaster = new THREE.Raycaster();
@@ -155,6 +357,7 @@ const playPlane = new THREE.Plane();
 const hitPoint = new THREE.Vector3();
 const tmp = new THREE.Vector3();
 const tmp2 = new THREE.Vector3();
+const tmp3 = new THREE.Vector3();
 const want = new THREE.Vector3();
 
 const bullets = [];
@@ -163,160 +366,163 @@ const enemies = [];
 const pickups = [];
 const coins = [];
 const missiles = [];
-
-const player = {
-  lives: 3,
-  bombs: 3,
-  score: 0,
-  coins: 0,
-  invuln: 0,
-  shield: 0,
-  spread: 0,
-  laser: 0,
-  missile: 0,
-  wingmen: 0,
-  magnet: 0,
-  slow: 0,
-  fireLv: 0,
-  fireCd: 0,
-  missileCd: 0,
-  vx: 0, vy: 0,
-  bank: 0, pitch: 0
-};
+const holes = [];
 
 const SHOP = [
-  { id: "fire", name: "火力升级", desc: "射速与伤害提升", price: 100, max: 3, get: () => player.fireLv, apply: () => { player.fireLv = Math.min(3, player.fireLv + 1); } },
-  { id: "spread", name: "散射", desc: "前方展开多向弹幕", price: 120, max: 2, get: () => player.spread, apply: () => { player.spread = Math.min(2, player.spread + 1); } },
-  { id: "laser", name: "激光", desc: "高能穿透光束", price: 150, max: 2, get: () => player.laser, apply: () => { player.laser = Math.min(2, player.laser + 1); } },
-  { id: "missile", name: "追踪导弹", desc: "自动锁定敌机", price: 150, max: 2, get: () => player.missile, apply: () => { player.missile = Math.min(2, player.missile + 1); } },
-  { id: "wingman", name: "僚机", desc: "召唤护航战机", price: 200, max: 2, get: () => player.wingmen, apply: () => { player.wingmen = Math.min(2, player.wingmen + 1); } },
-  { id: "bomb", name: "炸弹 +1", desc: "补充一枚全屏炸弹", price: 60, apply: () => { player.bombs += 1; } },
-  { id: "shield", name: "护盾", desc: "能量护盾（3次）", price: 100, apply: () => { player.shield = 3; } },
-  { id: "life", name: "加血", desc: "恢复一条生命", price: 180, apply: () => { player.lives = Math.min(5, player.lives + 1); } },
-  { id: "magnet", name: "磁吸装置", desc: "开局携带磁吸 20 秒", price: 80, apply: () => { player.magnet += 20; } }
+  { id: "fire", name: "火力等级 +1", desc: "主炮升级（最高 5 级）", price: 100, max: 5, get: () => P.p1.power, apply: (p) => { p.power = Math.min(5, p.power + 1); } },
+  { id: "spread", name: "散射", desc: "前方展开多向弹幕", price: 120, max: 3, get: () => P.p1.spread, apply: (p) => { p.spread = Math.min(3, p.spread + 1); } },
+  { id: "laser", name: "激光", desc: "高能穿透光束", price: 150, max: 2, get: () => P.p1.laser, apply: (p) => { p.laser = Math.min(2, p.laser + 1); } },
+  { id: "missile", name: "追踪导弹", desc: "自动锁定敌机", price: 150, max: 2, get: () => P.p1.missile, apply: (p) => { p.missile = Math.min(2, p.missile + 1); } },
+  { id: "wingman", name: "僚机", desc: "召唤护航小僚机", price: 200, max: 2, get: () => P.p1.wingCount, apply: (p) => { p.wingCount = Math.min(2, p.wingCount + 1); } },
+  { id: "bomb", name: "炸弹 +1", desc: "补充一枚全屏炸弹", price: 60, apply: (p) => { p.bombs += 1; } },
+  { id: "shield", name: "护盾", desc: "能量护盾（3 次）", price: 100, apply: (p) => { p.shield = 3; } },
+  { id: "life", name: "加血", desc: "恢复一条生命", price: 180, apply: (p) => { p.lives = Math.min(6, p.lives + 1); } },
+  { id: "magnet", name: "磁吸装置", desc: "开局携带磁吸 20 秒", price: 80, apply: (p) => { addTimer(p, "magnet", 20); } },
+  { id: "plasma", name: "等离子炮芯", desc: "开局携带等离子穿透炮 20 秒", price: 140, apply: (p) => { addTimer(p, "plasma", 20); } },
+  { id: "ult", name: "大招满能", desc: "大招能量直接充满", price: 120, apply: (p) => { p.ult = 100; } },
+  { id: "blades", name: "环绕飞刃", desc: "开局携带飞刃 25 秒", price: 130, apply: (p) => { addTimer(p, "blades", 25); } },
+  { id: "aiArmor", name: "AI 装甲强化", desc: "AI 队友装甲上限 +2", price: 150, max: 2, ai: true, get: () => Math.round((P.ai1.maxHp - AI_MAX_HP) / 2), apply: () => { for (const a of [P.ai1, P.ai2]) { a.maxHp += 2; a.hp = a.maxHp; } } },
+  { id: "teamShield", name: "全队护盾", desc: "所有战机（含 AI）获得 3 层护盾", price: 160, apply: null, team: true }
 ];
 
+function addTimer(p, key, sec) {
+  const cur = p.timers[key] || 0;
+  p.timers[key] = Math.min(Math.max(cur, 0) + sec, sec * 1.6);
+}
+
 function resetRun() {
-  player.lives = 3;
-  player.bombs = 3;
-  player.score = 0;
-  player.coins = 0;
-  player.invuln = 2;
-  player.shield = 0;
-  player.spread = 0;
-  player.laser = 0;
-  player.missile = 0;
-  player.wingmen = 0;
-  player.magnet = 0;
-  player.slow = 0;
-  player.fireLv = 0;
-  player.fireCd = 0;
-  player.missileCd = 0;
-  player.vx = player.vy = 0;
+  team.score = 0;
+  team.coins = 0;
+  for (const p of pilots) resetPilot(p);
   level = 1;
   distance = 0;
+  slowT = 0;
+  scrollZ = 0;
   clearEntities();
   boss = null;
 }
 
 function clearEntities() {
-  for (const arr of [bullets, ebullets, enemies, pickups, coins, missiles]) {
+  for (const arr of [bullets, ebullets, enemies, pickups, coins, missiles, holes]) {
     for (const e of arr) scene.remove(e.mesh);
     arr.length = 0;
   }
-  if (boss) {
-    scene.remove(boss.mesh);
-    boss = null;
+  if (boss) { scene.remove(boss.mesh); boss = null; }
+}
+
+const FORMATION = {
+  p1: () => (mode.players === 2 ? -3.2 : 0),
+  p2: () => 3.2,
+  ai1: () => -8,
+  ai2: () => 8
+};
+
+function placePilots(z = 0) {
+  scrollZ = z;
+  for (const p of pilots) {
+    p.zOff = p.human ? 0 : 1.6;
+    p.mesh.position.set(FORMATION[p.id](), p.human ? 4 : 3, z + p.zOff);
+    p.vx = p.vy = 0;
+    p.bank = p.pitch = 0;
+    p.wingmen.forEach((w, i) => w.position.set(p.mesh.position.x + (i ? 3 : -3), 4, z + 3));
   }
+  anchor.set(0, 4, z);
 }
 
-function placePlayer(z = 0) {
-  playerMesh.position.set(0, 4, z);
-  player.vx = player.vy = 0;
-  player.bank = player.pitch = 0;
-  wingmenMeshes.forEach((w, i) => {
-    w.position.set(i ? 3 : -3, 4, z + 3);
-  });
-}
-
-function levelSpeed() {
-  return 74 + level * 7;
-}
+function levelSpeed() { return 74 + level * 7; }
 
 /* ---------------- waves ---------------- */
 function wavesOf(lv) {
   const w = [];
+  // 每关的敌机涂装
   const pal = [
     null,
-    { scout: 0xc62828, fighter: 0x6c2bd9, gun: 0x1f8a70 },
-    { scout: 0x1e88a8, fighter: 0x1565c0, gun: 0x0d7377 },
-    { scout: 0xff3d00, fighter: 0xb71c1c, gun: 0x6d4c41 },
-    { scout: 0xb388ff, fighter: 0x7c4dff, gun: 0x536dfe },
-    { scout: 0xff4081, fighter: 0x651fff, gun: 0x00bfa5 }
+    { scout: 0xc62828, fighter: 0x6c2bd9, gun: 0x1f8a70, heli: 0x4a5a48, bomber: 0x5a6a48, inter: 0x30343c },
+    { scout: 0x1e88a8, fighter: 0x1565c0, gun: 0x0d7377, heli: 0x3a5a6a, bomber: 0x4a5a6a, inter: 0x2a3a4a },
+    { scout: 0xff3d00, fighter: 0xb71c1c, gun: 0x6d4c41, heli: 0x5a3a2a, bomber: 0x4a2a1a, inter: 0x3a1a14 },
+    { scout: 0xb388ff, fighter: 0x7c4dff, gun: 0x536dfe, bat: 0x6a4ad8, inter: 0x2a2a48 },
+    { scout: 0xff4081, fighter: 0x651fff, gun: 0x00bfa5, bat: 0x8a2a6a, ray: 0x2a1a4a, inter: 0x2a1a2a }
   ][lv];
   const push = (at, form, type, n) => w.push({ at, form, type, n, pal });
   if (lv === 1) {
     push(140, "v", "scout", 5);
     push(320, "line", "scout", 7);
-    push(500, "pair", "fighter", 2);
-    push(680, "sine", "scout", 8);
-    push(900, "line", "fighter", 3);
+    push(480, "pair", "fighter", 2);
+    push(640, "heli", "heli", 2);
+    push(820, "sine", "scout", 8);
+    push(960, "dive", "interceptor", 4);
     push(1100, "gun", "gunship", 1);
     push(1280, "v", "scout", 7);
-    push(1480, "mix", "mix", 6);
-    push(1700, "line", "fighter", 4);
+    push(1420, "bomber", "bomber", 1);
+    push(1560, "mix", "mix", 6);
+    push(1720, "line", "fighter", 4);
     push(1900, "gun", "gunship", 2);
-    push(2150, "swarm", "scout", 12);
+    push(2050, "heli", "heli", 3);
+    push(2200, "swarm", "scout", 12);
   } else if (lv === 2) {
     push(120, "line", "drone", 8);
-    push(300, "v", "scout", 6);
-    push(500, "sine", "drone", 10);
-    push(700, "pair", "fighter", 3);
-    push(920, "gun", "gunship", 1);
-    push(1100, "line", "scout", 8);
+    push(260, "ships", "ship", 2);
+    push(400, "v", "scout", 6);
+    push(560, "sine", "drone", 10);
+    push(720, "pair", "fighter", 3);
+    push(860, "ships", "ship", 3);
+    push(1000, "gun", "gunship", 1);
+    push(1150, "heli", "heli", 3);
     push(1320, "surround", "drone", 8);
-    push(1500, "line", "fighter", 4);
-    push(1720, "gun", "gunship", 2);
-    push(1950, "mix", "mix", 8);
-    push(2200, "swarm", "drone", 14);
-    push(2450, "v", "fighter", 5);
+    push(1480, "bomber", "bomber", 2);
+    push(1640, "ships", "ship", 2);
+    push(1780, "line", "fighter", 4);
+    push(1950, "dive", "interceptor", 5);
+    push(2150, "mix", "mix", 8);
+    push(2350, "swarm", "drone", 14);
+    push(2500, "v", "fighter", 5);
   } else if (lv === 3) {
     push(100, "dive", "scout", 6);
-    push(280, "line", "fighter", 3);
-    push(500, "swarm", "drone", 10);
+    push(240, "lavat", "lavaturret", 4);
+    push(380, "glide", "wyrm", 5);
+    push(560, "swarm", "drone", 10);
     push(720, "gun", "gunship", 2);
-    push(960, "v", "scout", 9);
-    push(1180, "sine", "fighter", 4);
-    push(1400, "dive", "drone", 8);
-    push(1600, "gun", "gunship", 2);
+    push(880, "lavat", "lavaturret", 5);
+    push(1000, "v", "scout", 9);
+    push(1150, "glide", "wyrm", 7);
+    push(1320, "dive", "interceptor", 6);
+    push(1480, "bomber", "bomber", 2);
+    push(1640, "lavat", "lavaturret", 6);
     push(1850, "mix", "mix", 8);
-    push(2100, "swarm", "scout", 14);
-    push(2350, "line", "fighter", 5);
+    push(2050, "glide", "wyrm", 9);
+    push(2250, "heli", "heli", 3);
+    push(2400, "line", "fighter", 5);
   } else if (lv === 4) {
     push(120, "line", "saucer", 5);
-    push(320, "sine", "drone", 10);
-    push(540, "v", "scout", 7);
-    push(760, "pair", "fighter", 3);
-    push(980, "gun", "gunship", 2);
-    push(1200, "surround", "saucer", 6);
-    push(1450, "line", "fighter", 4);
-    push(1680, "swarm", "drone", 12);
-    push(1900, "gun", "gunship", 2);
-    push(2150, "mix", "mix", 9);
-    push(2400, "v", "saucer", 6);
+    push(280, "weave", "starbat", 6);
+    push(440, "sine", "drone", 10);
+    push(600, "v", "scout", 7);
+    push(760, "weave", "starbat", 8);
+    push(920, "gun", "gunship", 2);
+    push(1100, "surround", "saucer", 6);
+    push(1280, "dive", "interceptor", 6);
+    push(1450, "weave", "starbat", 10);
+    push(1650, "swarm", "drone", 12);
+    push(1850, "gun", "gunship", 2);
+    push(2050, "mix", "mix", 9);
+    push(2250, "v", "saucer", 6);
+    push(2450, "weave", "starbat", 10);
     push(2650, "swarm", "saucer", 8);
   } else {
     push(80, "turret", "turret", 4);
-    push(260, "line", "drone", 8);
-    push(460, "pair", "fighter", 3);
-    push(680, "v", "saucer", 5);
-    push(900, "turret", "turret", 6);
-    push(1100, "gun", "gunship", 2);
-    push(1320, "swarm", "drone", 12);
-    push(1540, "line", "fighter", 4);
-    push(1760, "surround", "saucer", 6);
-    push(1980, "mix", "mix", 10);
-    push(2150, "turret", "turret", 6);
+    push(240, "glide", "voidray", 4);
+    push(400, "line", "drone", 8);
+    push(560, "weave", "starbat", 6);
+    push(720, "turret", "turret", 6);
+    push(880, "v", "saucer", 5);
+    push(1040, "glide", "voidray", 6);
+    push(1200, "gun", "gunship", 2);
+    push(1360, "dive", "interceptor", 6);
+    push(1520, "swarm", "drone", 12);
+    push(1680, "turret", "turret", 6);
+    push(1840, "surround", "saucer", 6);
+    push(1980, "glide", "voidray", 8);
+    push(2150, "mix", "mix", 10);
   }
   return w;
 }
@@ -324,18 +530,24 @@ function wavesOf(lv) {
 let waveList = [];
 let waveIndex = 0;
 
-function beginLevel(lv, { keepStats = true, z = 0 } = {}) {
+function beginLevel(lv, { z = 0 } = {}) {
   level = lv;
   distance = 0;
   waveList = wavesOf(lv);
   waveIndex = 0;
   clearEntities();
   world.build(lv, quality);
-  placePlayer(z);
+  placePilots(z);
   forward = levelSpeed();
-  player.invuln = 1.6;
-  player.slow = 0;
-  const expo = [1.05, 1.05, 1.08, 0.95, 0.88, 0.82][lv];
+  slowT = 0;
+  for (const p of pilots) {
+    if (!p.enabled) continue;
+    if (p.human && p.state === "down") { p.state = "alive"; p.lives = 2; showToast(`${p.def.name} 重返战场`, p.def.color); }
+    if (!p.human && p.state !== "alive") { p.state = "alive"; p.hp = p.maxHp; }
+    p.invuln = 1.6;
+    p.mesh.visible = true;
+  }
+  const expo = [0.95, 0.9, 0.86, 0.92, 0.95, 0.92][lv];
   renderer.toneMappingExposure = expo;
   $("levelTitle").textContent = `第${lv}关 · ${LEVELS[lv - 1].name}`;
   $("bossWrap").classList.remove("show");
@@ -343,23 +555,35 @@ function beginLevel(lv, { keepStats = true, z = 0 } = {}) {
 }
 
 /* ---------------- spawn helpers ---------------- */
+/* 14 种敌方单位：模型 / 血量 / 分值 / 火力 / 掉落 / 射击方式 */
+const ENEMY_DEFS = {
+  scout: { make: (p) => enemyScout(p.scout), hp: () => 2 + level, score: 60, fire: 0, drop: 0.08 },
+  fighter: { make: (p) => enemyFighter(p.fighter), hp: () => 8 + level * 2, score: 140, fire: 1.6, drop: 0.16 },
+  interceptor: { make: (p) => enemyInterceptor(p.inter), hp: () => 5 + level, score: 120, fire: 2.0, drop: 0.12 },
+  bomber: { make: (p) => enemyBomber(p.bomber), hp: () => 34 + level * 7, score: 420, fire: 2.0, drop: 0.5, shot: "bomb" },
+  heli: { make: (p) => enemyHeli(p.heli), hp: () => 16 + level * 3, score: 260, fire: 1.25, drop: 0.3, shot: "burst" },
+  gunship: { make: (p) => enemyGunship(p.gun), hp: () => 28 + level * 6, score: 360, fire: 1.1, drop: 0.45, shot: "fan" },
+  drone: { make: () => enemyDrone(), hp: () => 2 + (level > 2 ? 1 : 0), score: 40, fire: () => (level > 2 ? 2.2 : 0), drop: 0.06 },
+  ship: { make: () => enemyShip(), hp: () => 40 + level * 6, score: 480, fire: 1.0, drop: 0.55, shot: "fan", ground: true },
+  lavaturret: { make: () => enemyLavaTurret(), hp: () => 18 + level * 3, score: 240, fire: 1.3, drop: 0.2, ground: true },
+  wyrm: { make: () => enemyWyrm(), hp: () => 10 + level * 2, score: 200, fire: 1.8, drop: 0.15, shot: "twin" },
+  starbat: { make: (p) => enemyStarBat(p.bat), hp: () => 9 + level * 2, score: 170, fire: 1.4, drop: 0.14 },
+  saucer: { make: () => enemySaucer(), hp: () => 10 + level * 2, score: 180, fire: 1.4, drop: 0.2, shot: "fan" },
+  turret: { make: () => enemyHullTurret(), hp: () => 14 + level * 3, score: 200, fire: 1.2, drop: 0.15, ground: true },
+  voidray: { make: (p) => enemyVoidRay(p.ray), hp: () => 14 + level * 2, score: 230, fire: 1.6, drop: 0.18, shot: "ring" }
+};
+const ENEMY_TYPES = Object.keys(ENEMY_DEFS);
+
 function makeEnemy(type, pal) {
-  let mesh, hp, score, radius, fire = 0, drop = 0.08;
-  const p = pal || {};
-  if (type === "scout") {
-    mesh = createScout(p.scout || 0xc62828); hp = 2 + level; score = 60; radius = 0.9; fire = 0;
-  } else if (type === "fighter") {
-    mesh = createFighter(p.fighter || 0x6c2bd9); hp = 8 + level * 2; score = 140; radius = 1.4; fire = 1.6; drop = 0.16;
-  } else if (type === "gunship") {
-    mesh = createGunship(p.gun || 0x1f8a70); hp = 28 + level * 6; score = 360; radius = 2.2; fire = 1.1; drop = 0.45;
-  } else if (type === "drone") {
-    mesh = createDrone(); hp = 2 + (level > 2 ? 1 : 0); score = 40; radius = 0.55; fire = level > 2 ? 2.2 : 0; drop = 0.06;
-  } else if (type === "saucer") {
-    mesh = createSaucer(); hp = 10 + level * 2; score = 180; radius = 1.3; fire = 1.4; drop = 0.2;
-  } else {
-    mesh = createTurret(); hp = 14 + level * 3; score = 200; radius = 0.95; fire = 1.2; drop = 0.15;
-  }
-  return { mesh, hp, maxHp: hp, score, radius, fire, fireCd: rand(0.3, 1.2), drop, type, t: 0, dead: false };
+  const d = ENEMY_DEFS[type] || ENEMY_DEFS.scout;
+  const mesh = compactModel(d.make(pal || {}));
+  applyEnv(mesh, 0.35);
+  const hp = d.hp();
+  const fire = typeof d.fire === "function" ? d.fire() : d.fire;
+  return {
+    mesh, hp, maxHp: hp, score: d.score, radius: mesh.userData.radius || 1, fire, fireCd: rand(0.4, 1.4), drop: d.drop,
+    type: ENEMY_DEFS[type] ? type : "scout", shot: d.shot || "aim", ground: !!d.ground, t: 0, dead: false
+  };
 }
 
 function spawnEnemy(type, x, y, z, opt = {}) {
@@ -371,13 +595,13 @@ function spawnEnemy(type, x, y, z, opt = {}) {
   e.phase = opt.phase || rand(0, Math.PI * 2);
   e.vel = new THREE.Vector3(opt.vx || 0, opt.vy || 0, opt.vz != null ? opt.vz : 28);
   e.hold = opt.hold || 0;
+  if (e.ground) { e.ai = "ground"; e.localZ = z - world.group.position.z; }
   scene.add(e.mesh);
   enemies.push(e);
   return e;
 }
-
 function launchWave(w) {
-  const z = playerMesh.position.z - 190;
+  const z = scrollZ - 190;
   const pal = w.pal;
   const n = w.n || 1;
   const type = w.type;
@@ -417,71 +641,127 @@ function launchWave(w) {
   } else if (form === "turret") {
     for (let i = 0; i < n; i++) {
       const side = i % 2 ? 15 : -15;
-      spawnEnemy("turret", side, rand(-1, 8), z - i * 18, { pal, ai: "turret", vz: 0 });
+      spawnEnemy("turret", side * rand(0.55, 1), -3, z - i * 18, { pal });
     }
   } else if (form === "mix") {
     launchWave({ form: "v", type: "scout", n: 5, pal });
     launchWave({ form: "pair", type: "fighter", n: 2, pal });
+  } else if (form === "heli") {
+    for (let i = 0; i < n; i++) {
+      const k = i - (n - 1) / 2;
+      spawnEnemy(type, k * 8, rand(4, 9), z - i * 12, { pal, ai: "hover", hold: 6.5, vz: 34, phase: i * 1.7 });
+    }
+  } else if (form === "bomber") {
+    for (let i = 0; i < n; i++) spawnEnemy(type, (i - (n - 1) / 2) * 12, rand(7, 10), z - i * 20, { pal, ai: "hold", hold: 7.5, vz: 6 });
+  } else if (form === "ships") {
+    for (let i = 0; i < n; i++) spawnEnemy("ship", (i % 2 ? 1 : -1) * rand(3, 12), -1, z - i * 34, { pal });
+  } else if (form === "lavat") {
+    for (let i = 0; i < n; i++) spawnEnemy("lavaturret", (i % 2 ? 1 : -1) * rand(5, 15), -2, z - i * 22, { pal });
+  } else if (form === "weave") {
+    for (let i = 0; i < n; i++) {
+      const k = i - (n - 1) / 2;
+      spawnEnemy(type, k * 3.2, 5 + Math.sin(i) * 3, z - Math.abs(k) * 6, { pal, ai: "weave", amp: 7, phase: i * 0.9, vz: 30 });
+    }
+  } else if (form === "glide") {
+    for (let i = 0; i < n; i++) spawnEnemy(type, rand(-13, 13), rand(2, 11), z - i * 9, { pal, ai: "glide", amp: rand(4, 7), vz: rand(18, 26), phase: i });
   }
+}
+
+/* ---------------- targeting helpers ---------------- */
+function nearestPilot(pos) {
+  let bp = null, bd = 1e9;
+  for (const p of activePilots()) {
+    const d = p.mesh.position.distanceToSquared(pos);
+    if (d < bd) { bd = d; bp = p; }
+  }
+  return bp;
+}
+function aimTarget(from) {
+  const list = activePilots();
+  if (!list.length) return anchor;
+  // 主要瞄准最近的，偶尔换目标，避免集火单一 AI
+  if (list.length > 1 && Math.random() < 0.3) return pick(list).mesh.position;
+  return nearestPilot(from).mesh.position;
 }
 
 /* ---------------- projectiles ---------------- */
-function firePlayer() {
-  const origin = playerMesh.position;
-  const ways = player.spread <= 0 ? 2 : player.spread === 1 ? 3 : 5;
-  const spread = player.spread <= 0 ? 0.35 : player.spread === 1 ? 0.22 : 0.2;
-  const dmg = 1 + player.fireLv * 0.6;
-  if (player.spread <= 0) {
-    spawnBullet(origin.x - 0.55, origin.y - 0.05, origin.z - 2, 0, 0, -210, dmg, 0x66ffff, "player");
-    spawnBullet(origin.x + 0.55, origin.y - 0.05, origin.z - 2, 0, 0, -210, dmg, 0x66ffff, "player");
-  } else {
-    for (let i = 0; i < ways; i++) {
-      const k = i - (ways - 1) / 2;
-      const ang = k * spread;
-      const vz = -210 * Math.cos(ang);
-      const vx = -210 * Math.sin(ang);
-      spawnBullet(origin.x, origin.y, origin.z - 2, vx, 0, vz, dmg, 0xffcc66, "player");
-    }
-  }
-  if (player.wingmen > 0) {
-    wingmenMeshes.forEach((w, i) => {
-      if (i < player.wingmen && w.visible) {
-        spawnBullet(w.position.x, w.position.y, w.position.z - 1, 0, 0, -200, dmg * 0.7, 0x88ddff, "player");
-      }
-    });
-  }
-  SFX.shoot();
-}
-
-function spawnBullet(x, y, z, vx, vy, vz, dmg, color, team, radius = 0.3) {
+function spawnBullet(x, y, z, vx, vy, vz, dmg, color, team, radius = 0.3, extra = null) {
   const arr = team === "player" ? bullets : ebullets;
-  if (arr.length > 180) {
+  if (arr.length > (team === "player" ? 260 : 200)) {
     const old = arr.shift();
     scene.remove(old.mesh);
   }
-  const mesh = createBullet(color, team === "player" ? 1 : 0.85);
+  const mesh = extra?.plasma ? createPlasma(color) : team === "player" ? createBullet(color, extra?.scale || 1) : createEnemyBullet(color);
   mesh.position.set(x, y, z);
   scene.add(mesh);
-  arr.push({ mesh, vel: new THREE.Vector3(vx, vy, vz), dmg, life: 2.4, radius, team });
+  const b = { mesh, vel: new THREE.Vector3(vx, vy, vz), dmg, life: 2.4, radius, team, owner: null, freeze: false, pierce: false, hit: null };
+  if (extra) Object.assign(b, extra);
+  arr.push(b);
+  return b;
 }
 
-function launchMissile() {
-  const target = nearestEnemy();
+const MAIN_PATTERNS = [
+  null,
+  [[-0.55, 0], [0.55, 0]],
+  [[-0.6, 0], [0, 0], [0.6, 0]],
+  [[-0.45, 0], [0.45, 0], [-1.25, 0.05], [1.25, -0.05]],
+  [[-0.45, 0], [0.45, 0], [0, 0], [-1.3, 0.1], [1.3, -0.1]],
+  [[-0.35, 0], [0.35, 0], [-0.95, 0.04], [0.95, -0.04], [-1.6, 0.14], [1.6, -0.14], [0, 0]]
+];
+
+function fireMain(p) {
+  const o = p.mesh.position;
+  const lv = clamp(p.power, 1, 5);
+  const dmg = (1 + (lv - 1) * 0.4 + (p.human ? 0 : -0.15)) * (p.focus ? 1.15 : 1) * (p.craft?.power || 1);
+  const freeze = (p.timers.freeze || 0) > 0;
+  const col = freeze ? 0x9ff4ff : p.def.bullet;
+  const sp = -215;
+  p.shotN++;
+  for (const [dx, ang0] of MAIN_PATTERNS[lv]) {
+    const ang = p.focus ? ang0 * 0.25 : ang0;
+    spawnBullet(o.x + dx, o.y - 0.05, o.z - 2, sp * Math.sin(-ang), 0, sp * Math.cos(ang), dmg, col, "player", 0.3, { owner: p, freeze });
+  }
+  if (p.spread > 0 && p.shotN % 2 === 0) {
+    const ways = [0, 3, 5, 7][p.spread];
+    for (let i = 0; i < ways; i++) {
+      const k = i - (ways - 1) / 2;
+      const a = k * (p.focus ? 0.08 : 0.17);
+      spawnBullet(o.x, o.y, o.z - 2, -210 * Math.sin(a), 0, -210 * Math.cos(a), dmg * 0.8, freeze ? 0x9ff4ff : 0xffcc66, "player", 0.3, { owner: p, freeze });
+    }
+  }
+  p.wingmen.forEach((w, i) => {
+    if (i < p.wingCount && w.visible) spawnBullet(w.position.x, w.position.y, w.position.z - 1, 0, 0, -200, dmg * 0.7, 0x88ddff, "player", 0.3, { owner: p });
+  });
+  if ((p.timers.mirror || 0) > 0) {
+    p.mirrors.forEach((m) => {
+      if (!m.visible) return;
+      for (const dx of [-0.4, 0.4]) spawnBullet(m.position.x + dx, m.position.y, m.position.z - 1.5, 0, 0, -210, dmg * 0.65, p.def.color, "player", 0.3, { owner: p, freeze });
+    });
+  }
+  if (p.human) SFX.shoot();
+}
+
+function firePlasma(p) {
+  const o = p.mesh.position;
+  spawnBullet(o.x, o.y, o.z - 3, 0, 0, -150, 3.2 + p.power * 0.6, 0x7a5cff, "player", 1.3, { owner: p, plasma: true, pierce: true, hit: new Set() });
+  if (p.timers.mirror > 0) p.mirrors.forEach((m) => { if (m.visible) spawnBullet(m.position.x, m.position.y, m.position.z - 2, 0, 0, -150, 2.4, 0x7a5cff, "player", 1.1, { owner: p, plasma: true, pierce: true, hit: new Set() }); });
+  SFX.plasma();
+}
+
+function launchMissile(p) {
+  if (p.state !== "alive") return;
+  const target = nearestEnemy(p.mesh.position);
   const mesh = createMissile();
-  mesh.position.copy(playerMesh.position);
+  mesh.position.copy(p.mesh.position);
   mesh.position.z -= 1.5;
   mesh.position.y -= 0.2;
   scene.add(mesh);
-  missiles.push({
-    mesh, vel: new THREE.Vector3(rand(-8, 8), 4, -90),
-    life: 3.5, dmg: 5 + player.missile * 2, target, radius: 0.4
-  });
-  SFX.missile();
+  missiles.push({ mesh, vel: new THREE.Vector3(rand(-8, 8), 4, -90), life: 3.5, dmg: 5 + p.missile * 2, target, radius: 0.4, owner: p });
+  if (p.human) SFX.missile();
 }
 
-function nearestEnemy() {
-  let bestE = null, bestD = 1e9;
-  const p = playerMesh.position;
+function nearestEnemy(p, maxD = 1e9) {
+  let bestE = null, bestD = maxD;
   for (const e of enemies) {
     if (e.dead) continue;
     const d = e.mesh.position.distanceTo(p);
@@ -494,37 +774,87 @@ function nearestEnemy() {
   return bestE;
 }
 
-function useBomb() {
-  if (state !== "play") return;
-  if (player.bombs <= 0) { showToast("炸弹不足"); return; }
-  player.bombs--;
-  SFX.bomb();
-  fx.explode(tmp.copy(playerMesh.position).add(new THREE.Vector3(0, 0, -20)), { color: 0xffe088, count: 80, speed: 40, life: 0.9, size: 0.6, big: true });
-  for (let i = 0; i < 5; i++) {
-    fx.explode(new THREE.Vector3(rand(-12, 12), rand(0, 10), playerMesh.position.z - 30 - i * 25), {
-      color: 0xffaa55, count: 36, speed: 28, life: 0.7, size: 0.4, big: true
-    });
+function chainLightning(p) {
+  const origin = p.mesh.position;
+  let cur = nearestEnemy(origin, 75);
+  if (!cur) return;
+  const hit = new Set();
+  let from = tmp3.copy(origin);
+  let dmg = 7 + p.power;
+  for (let jump = 0; jump < 5 && cur; jump++) {
+    hit.add(cur);
+    const to = cur.mesh.position.clone();
+    fx.bolt(from.clone(), to, 0x8fd8ff, 0.07);
+    fx.spark(to, 0xcfefff);
+    damageEnemy(cur, dmg, p);
+    dmg *= 0.82;
+    from = to;
+    let nx = null, nd = 22;
+    for (const e of enemies) {
+      if (e.dead || hit.has(e)) continue;
+      const d = e.mesh.position.distanceTo(to);
+      if (d < nd) { nd = d; nx = e; }
+    }
+    if (!nx && boss && !boss.dead && !hit.has(boss) && boss.mesh.position.distanceTo(to) < 40) nx = boss;
+    cur = nx;
   }
-  flashHit(0.35);
-  for (const b of ebullets) { scene.remove(b.mesh); b.life = 0; }
+  SFX.zap();
+}
+
+function spawnBlackHole(p) {
+  const mesh = createBlackHole();
+  mesh.position.set(p.mesh.position.x * 0.6, clamp(p.mesh.position.y, 1, 10), scrollZ - 48);
+  scene.add(mesh);
+  holes.push({ mesh, life: 3.6, max: 3.6, owner: p });
+  SFX.blackhole();
+}
+
+function useBomb(p) {
+  if (state !== "play" || !p || p.state !== "alive") return;
+  if (p.bombs <= 0) { if (p.human) showToast(`${p.def.short} 炸弹不足`, 0xff8866); return; }
+  p.bombs--;
+  SFX.bomb();
+  const o = p.mesh.position;
+  fx.explode(tmp.copy(o).add(new THREE.Vector3(0, 0, -20)), { color: 0xffe088, count: 80, speed: 40, life: 0.9, size: 0.6, big: true, cam: camera });
+  for (let i = 0; i < 5; i++) {
+    fx.explode(new THREE.Vector3(rand(-12, 12), rand(0, 10), scrollZ - 30 - i * 25), { color: 0xffaa55, count: 36, speed: 28, life: 0.7, size: 0.4, big: true, cam: camera, debris: i % 2 === 0 });
+  }
+  flashHit(0.4, "255,200,120");
+  for (const b of ebullets) scene.remove(b.mesh);
   ebullets.length = 0;
   for (const e of enemies) {
-    if (e.mesh.position.z < playerMesh.position.z && e.mesh.position.z > playerMesh.position.z - 240) {
-      damageEnemy(e, 48);
-    }
+    if (e.mesh.position.z < scrollZ + 2 && e.mesh.position.z > scrollZ - 240) damageEnemy(e, 48, p);
   }
-  if (boss && !boss.dead) damageEnemy(boss, 55);
+  if (boss && !boss.dead) damageEnemy(boss, 55, p);
   updateHud();
 }
 
+function useUlt(p) {
+  if (state !== "play" || !p || p.state !== "alive") return;
+  if (p.ult < 100) { if (p.human) showToast(`${p.def.short} 大招能量 ${Math.floor(p.ult)}%`, 0xffb347); return; }
+  p.ult = 0;
+  p.ultT = 3.2;
+  SFX.ult();
+  fx.addShake(0.5);
+  flashHit(0.4, "255,190,110");
+  showToast(`${p.def.name} · 苍穹裂空炮！`, p.def.color);
+}
+
 /* ---------------- pickups ---------------- */
+function weightedPickup() {
+  const downed = humans().some((h) => h.state === "down");
+  let total = 0;
+  const w = {};
+  for (const t of PICKUP_TYPES) { w[t] = PICKUP_WEIGHT[t] * (t === "revive" && downed ? 6 : 1); total += w[t]; }
+  let r = Math.random() * total;
+  for (const t of PICKUP_TYPES) { r -= w[t]; if (r <= 0) return t; }
+  return "power";
+}
+
 function dropLoot(pos, chance, extra = false) {
   const n = irand(1, extra ? 5 : 3);
   for (let i = 0; i < n; i++) spawnCoin(pos.clone().add(new THREE.Vector3(rand(-1.5, 1.5), rand(-0.6, 1), rand(-1, 1))));
-  if (Math.random() < chance) {
-    const t = pick(PICKUP_TYPES);
-    spawnPickup(t, pos.clone());
-  }
+  if (Math.random() < chance * (1 + 0.12 * (activePilots().length - 1))) spawnPickup(weightedPickup(), pos.clone());
 }
 
 function spawnCoin(pos) {
@@ -535,35 +865,71 @@ function spawnCoin(pos) {
 }
 
 function spawnPickup(type, pos) {
-  const mesh = createPickup(type);
+  const mesh = createPickup(type, { light: quality !== "low" && pickups.length < 6 });
+  applyEnv(mesh, 0.5);
   mesh.position.copy(pos);
+  mesh.position.x = clamp(mesh.position.x, -XBOUND, XBOUND);
+  mesh.position.y = clamp(mesh.position.y, YMIN + 0.5, YMAX - 0.5);
   scene.add(mesh);
-  pickups.push({ mesh, type, life: 14, radius: 1.1, t: 0 });
+  const u = { mesh, type, life: 14, radius: 1.2, t: Math.random() * 6, aiWant: Math.random() < 0.5 };
+  pickups.push(u);
+  return u;
 }
 
-function grantPickup(type) {
-  const names = PICKUP_STYLE;
-  if (type === "spread") player.spread = Math.min(2, player.spread + 1);
-  else if (type === "laser") player.laser = Math.min(2, player.laser + 1);
-  else if (type === "missile") player.missile = Math.min(2, player.missile + 1);
-  else if (type === "shield") { player.shield = 3; SFX.shield(); }
-  else if (type === "wingman") player.wingmen = Math.min(2, player.wingmen + 1);
-  else if (type === "bomb") player.bombs += 1;
-  else if (type === "life") player.lives = Math.min(5, player.lives + 1);
-  else if (type === "slow") { player.slow = Math.max(player.slow, 5); SFX.slowmo(); }
-  else if (type === "magnet") player.magnet = Math.max(player.magnet, 12);
-  showToast("获得" + (names[type]?.name || type));
+function grantPickup(p, type) {
+  const st = PICKUP_STYLE[type];
+  let msg = st ? st.name : type;
+  switch (type) {
+    case "power":
+      if (p.power >= 5) { addScore(p, 500); msg = "火力已满 · +500 分"; }
+      else { p.power++; msg = `火力等级 Lv.${p.power}`; }
+      break;
+    case "spread": p.spread = Math.min(3, p.spread + 1); msg = `散射 Lv.${p.spread}`; break;
+    case "laser": p.laser = Math.min(2, p.laser + 1); msg = `激光 Lv.${p.laser}`; break;
+    case "missile": p.missile = Math.min(2, p.missile + 1); msg = `追踪导弹 Lv.${p.missile}`; break;
+    case "shield": p.shield = 3; SFX.shield(); break;
+    case "wingman": p.wingCount = Math.min(2, p.wingCount + 1); break;
+    case "bomb": p.bombs += 1; break;
+    case "life": if (p.human) p.lives = Math.min(6, p.lives + 1); else p.hp = p.maxHp; break;
+    case "slow": slowT = Math.max(slowT, st.dur); SFX.slowmo(); break;
+    case "blackhole": spawnBlackHole(p); break;
+    case "ult": p.ult = Math.min(100, p.ult + 60); if (p.ult >= 100) msg = "能量充能 · 大招就绪！"; break;
+    case "revive": {
+      const down = humans().find((h) => h.state === "down" && h !== p);
+      if (down) { reviveHuman(down, p); msg = `复活之心 · ${down.def.short} 复活！`; }
+      else if (p.human) { p.lives = Math.min(6, p.lives + 1); msg = "复活之心 · 生命 +1"; }
+      else { p.hp = p.maxHp; }
+      break;
+    }
+    default:
+      if (st && st.dur) addTimer(p, type, st.dur);
+      if (type === "star") SFX.star();
+  }
+  const who = p.human ? p.def.short : p.def.short;
+  showToast(`${who} 获得 ${msg}${st ? " · " + st.desc : ""}`, st ? st.color : 0xffffff, st?.icon);
   SFX.pickup();
   updateHud();
+}
+
+function reviveHuman(h, by) {
+  h.state = "alive";
+  h.lives = 2;
+  h.invuln = 3;
+  h.mesh.visible = true;
+  const src = by ? by.mesh.position : anchor;
+  h.mesh.position.set(clamp(src.x + (h.id === "p1" ? -3 : 3), -XBOUND, XBOUND), src.y, scrollZ);
+  fx.explode(h.mesh.position, { color: 0xff5d8a, count: 40, speed: 14, size: 0.25 });
+  SFX.revive();
 }
 
 /* ---------------- boss ---------------- */
 function spawnBoss() {
   if (boss) return;
   const makers = [null, createBossSkyCarrier, createBossLeviathan, createBossVolcano, createBossDreadnought, createBossCore];
-  const mesh = makers[level]();
+  const mesh = compactModel(enrichBoss(level, makers[level]()));
+  applyEnv(mesh, 0.45);
   const hp = [0, 240, 320, 400, 520, 720][level];
-  mesh.position.set(0, 5, playerMesh.position.z - 85);
+  mesh.position.set(0, 5, scrollZ - 85);
   scene.add(mesh);
   boss = {
     mesh, hp, maxHp: hp, radius: mesh.userData.radius || 10,
@@ -583,7 +949,7 @@ function updateBoss(dt) {
   boss.t += dt;
   if (boss.invuln > 0) boss.invuln -= dt;
   const p = boss.mesh.position;
-  const targetZ = playerMesh.position.z - 70;
+  const targetZ = scrollZ - 70;
   p.z = THREE.MathUtils.lerp(p.z, targetZ, 1 - Math.exp(-3 * dt));
   const ph = boss.phase;
   const sx = Math.sin(boss.t * (0.6 + ph * 0.25)) * (8 + ph * 2);
@@ -599,8 +965,8 @@ function updateBoss(dt) {
   if (ring2) { ring2.rotation.x += dt * 0.5; ring2.rotation.y += dt * 0.3; }
 
   const ratio = boss.hp / boss.maxHp;
-  if (ph === 1 && ratio < 0.66) { boss.phase = 2; SFX.warn(); showToast("第二阶段"); fx.explode(p, { color: 0xffaa44, count: 50, big: true }); }
-  if (ph === 2 && ratio < 0.33) { boss.phase = 3; SFX.warn(); showToast("最终阶段"); fx.explode(p, { color: 0xff4466, count: 70, big: true, speed: 32 }); }
+  if (ph === 1 && ratio < 0.66) { boss.phase = 2; SFX.warn(); showToast("第二阶段"); fx.explode(p, { color: 0xffaa44, count: 50, big: true, cam: camera }); for (const q of activePilots()) q.ult = Math.min(100, q.ult + 15); }
+  if (ph === 2 && ratio < 0.33) { boss.phase = 3; SFX.warn(); showToast("最终阶段"); fx.explode(p, { color: 0xff4466, count: 70, big: true, speed: 32, cam: camera }); for (const q of activePilots()) q.ult = Math.min(100, q.ult + 15); }
 
   boss.fireCd -= dt;
   if (boss.fireCd <= 0 && boss.invuln <= 0) {
@@ -636,7 +1002,7 @@ function bulletToward(from, dir, speed, color = 0xff8844) {
 }
 
 function fanShot(from, n, step, speed) {
-  const base = tmp2.subVectors(playerMesh.position, from).normalize();
+  const base = tmp2.subVectors(aimTarget(from), from).normalize();
   const yaw = Math.atan2(base.x, -base.z);
   for (let i = 0; i < n; i++) {
     const k = i - (n - 1) / 2;
@@ -647,7 +1013,7 @@ function fanShot(from, n, step, speed) {
 
 function aimedShot(from, speed, n = 1) {
   for (let i = 0; i < n; i++) {
-    const jitter = tmp2.copy(playerMesh.position).add(new THREE.Vector3(rand(-2, 2), rand(-1, 1), 0));
+    const jitter = tmp2.copy(aimTarget(from)).add(new THREE.Vector3(rand(-2, 2), rand(-1, 1), 0));
     bulletToward(from, tmp.subVectors(jitter, from), speed, 0xffaa66);
   }
 }
@@ -673,30 +1039,51 @@ function diveBombs(from, n) {
 }
 
 /* ---------------- combat / damage ---------------- */
-function damageEnemy(e, dmg) {
-  if (e.dead || (e.invuln && e.invuln > 0)) return;
-  e.hp -= dmg;
-  if (e.hpBar || e.mesh.userData.hpBar) {
-    const bar = e.hpBar || e.mesh.userData.hpBar;
-    const r = clamp(e.hp / e.maxHp, 0, 1);
-    bar.scale.x = Math.max(0.02, r);
-    bar.position.x = -((1 - r) * 2.14) / 2;
+const iceMat = new THREE.MeshPhysicalMaterial({ color: 0xbff6ff, transparent: true, opacity: 0.45, roughness: 0.05, metalness: 0.1, clearcoat: 1, emissive: 0x3ab8ff, emissiveIntensity: 0.5, depthWrite: false });
+const iceGeo = new THREE.IcosahedronGeometry(1, 1);
+
+function freezeEnemy(e, t = 1.8) {
+  if (e.type === "boss") { e.chill = 0.6; return; }
+  e.frozen = Math.max(e.frozen || 0, t);
+  if (!e.ice) {
+    e.ice = new THREE.Mesh(iceGeo, iceMat);
+    e.ice.scale.setScalar(e.radius * 1.15);
+    e.mesh.add(e.ice);
   }
-  if (e.type === "boss") $("bossHp").style.transform = `scaleX(${clamp(e.hp / e.maxHp, 0, 1)})`;
-  if (e.hp <= 0) killEnemy(e);
+  e.ice.visible = true;
 }
 
-function killEnemy(e) {
+function damageEnemy(e, dmg, owner = null) {
+  if (e.dead || (e.invuln && e.invuln > 0)) return;
+  e.hp -= dmg;
+  if (owner) owner.ult = Math.min(100, owner.ult + dmg * (e.type === "boss" ? 0.05 : 0.12));
+  const bar = e.hpBar || e.mesh.userData.hpBar;
+  if (bar) {
+    const r = clamp(e.hp / e.maxHp, 0, 1);
+    bar.scale.x = Math.max(0.02, r);
+    bar.position.x = -((1 - r) * (e.mesh.userData.hpW || 2.14)) / 2;
+  }
+  if (e.type === "boss") $("bossHp").style.transform = `scaleX(${clamp(e.hp / e.maxHp, 0, 1)})`;
+  if (e.hp <= 0) killEnemy(e, owner);
+}
+
+function killEnemy(e, owner) {
   if (e.dead) return;
   e.dead = true;
   const pos = e.mesh.position.clone();
-  const big = e.type === "boss" || e.type === "gunship";
-  fx.explode(pos, { color: e.type === "boss" ? 0xffeeaa : 0xff8844, count: big ? 70 : 22, speed: big ? 30 : 16, life: big ? 0.9 : 0.45, size: big ? 0.5 : 0.22, big });
+  const big = e.type === "boss" || e.type === "gunship" || e.type === "bomber" || e.type === "ship";
+  fx.explode(pos, { color: e.type === "boss" ? 0xffeeaa : 0xff8844, count: big ? 70 : 22, speed: big ? 30 : 16, life: big ? 0.9 : 0.45, size: big ? 0.5 : 0.22, big, cam: camera });
+  if (e.type === "boss") {
+    for (let i = 0; i < 6; i++) setTimeout(() => fx.explode(pos.clone().add(new THREE.Vector3(rand(-9, 9), rand(-3, 4), rand(-6, 6))), { color: pick([0xffeeaa, 0xff8844, 0xff5566]), count: 50, speed: 26, big: true, cam: camera }), 120 * i);
+  }
   SFX.explode(big);
-  addScore(e.score || 50);
+  const who = owner || P.p1;
+  addScore(who, e.score || 50);
+  who.kills++;
+  who.ult = Math.min(100, who.ult + (e.type === "boss" ? 40 : big ? 6 : 2));
   dropLoot(pos, e.type === "boss" ? 1 : (e.drop || 0.1), e.type === "boss");
   if (e.type === "boss") {
-    for (let i = 0; i < 8; i++) spawnPickup(pick(PICKUP_TYPES), pos.clone().add(new THREE.Vector3(rand(-6, 6), rand(-2, 3), rand(-3, 3))));
+    for (let i = 0; i < 8; i++) spawnPickup(weightedPickup(), pos.clone().add(new THREE.Vector3(rand(-6, 6), rand(-2, 3), rand(-3, 3))));
     $("bossWrap").classList.remove("show");
     SFX.win();
     setTimeout(() => { if (state === "play") onBossCleared(); }, 1600);
@@ -704,40 +1091,93 @@ function killEnemy(e) {
   scene.remove(e.mesh);
 }
 
-function addScore(n) {
-  player.score += Math.round(n);
-  if (player.score > best) { best = player.score; saveBest(best); }
-  updateHud();
+function addScore(p, n) {
+  const mult = p && (p.timers.double || 0) > 0 ? 2 : 1;
+  const v = Math.round(n * mult);
+  team.score += v;
+  if (p) p.score += v;
+  if (team.score > best) { best = team.score; saveBest(best); }
 }
 
-function hurtPlayer() {
-  if (player.invuln > 0) return;
-  if (player.shield > 0) {
-    player.shield--;
+function isShielded(p) { return p.invuln > 0 || (p.timers.star || 0) > 0 || p.ultT > 0; }
+
+function hurtPilot(p) {
+  if (p.state !== "alive" || isShielded(p)) return false;
+  if (p.shield > 0) {
+    p.shield--;
     SFX.shield();
-    fx.spark(playerMesh.position, 0x66ffff);
-    player.invuln = 0.8;
-    if (player.shield <= 0) showToast("护盾已碎");
+    fx.spark(p.mesh.position, 0x66ffff);
+    p.invuln = 0.8;
+    if (p.shield <= 0 && p.human) showToast(`${p.def.short} 护盾已碎`, 0x66ffff);
     updateHud();
-    return;
+    return true;
   }
-  player.lives--;
-  player.invuln = 2.1;
-  SFX.hurt();
-  flashHit(0.55);
-  fx.explode(playerMesh.position, { color: 0x66ddff, count: 30, speed: 16, size: 0.2 });
+  if (p.human) {
+    p.lives--;
+    p.invuln = 2.1;
+    SFX.hurt();
+    flashHit(0.45, "255,70,60");
+    fx.explode(p.mesh.position, { color: 0x66ddff, count: 30, speed: 16, size: 0.2 });
+    fx.addShake(0.45);
+    p.power = Math.max(1, p.power - 1);
+    if (p.lives <= 0) {
+      fx.explode(p.mesh.position, { color: 0xffaa66, count: 80, speed: 28, big: true, cam: camera });
+      p.state = "down";
+      p.mesh.visible = false;
+      hideExtras(p);
+      if (aliveHumans().length === 0) setTimeout(() => endGame(false), 1100);
+      else showToast(`${p.def.name} 被击落 · 拾取「复活之心」或进入下一关即可复活`, 0xff5d8a, "生");
+    }
+  } else {
+    p.hp--;
+    p.invuln = 1.2;
+    SFX.hit();
+    fx.explode(p.mesh.position, { color: p.def.color, count: 18, speed: 12, size: 0.18 });
+    if (p.hp <= 0) {
+      fx.explode(p.mesh.position, { color: 0xffaa66, count: 60, speed: 24, big: true, cam: camera });
+      p.state = "ko";
+      p.respawnT = 10;
+      p.mesh.visible = false;
+      hideExtras(p);
+      for (const k of Object.keys(p.timers)) p.timers[k] = 0;
+      p.power = Math.max(1, p.power - 1);
+      showToast(`${p.def.name} 被击落 · 10 秒后归队`, p.def.color);
+    }
+  }
   updateHud();
-  if (player.lives <= 0) {
-    fx.explode(playerMesh.position, { color: 0xffaa66, count: 80, speed: 28, big: true });
-    playerMesh.visible = false;
-    setTimeout(() => endGame(false), 900);
-  }
+  return true;
 }
 
-function flashHit(t = 0.3) {
+function respawnAI(p) {
+  p.state = "alive";
+  p.hp = p.maxHp;
+  p.invuln = 2.5;
+  p.mesh.visible = true;
+  const lead = aliveHumans()[0];
+  const x = lead ? lead.mesh.position.x + (p.id === "ai1" ? -6 : 6) : 0;
+  p.mesh.position.set(clamp(x, -XBOUND, XBOUND), YMIN, scrollZ + 8);
+  p.vx = 0; p.vy = 12;
+  showToast(`${p.def.name} 归队！`, p.def.color);
+  SFX.revive();
+}
+
+let flashTimer = 0;
+/** 护眼闪屏：只在屏幕边缘出现柔和的彩色暗角，短促淡出；「关」则完全不闪 */
+function flashHit(t = 0.3, color = "255,70,50") {
+  if (settings.flash === "off") return;
   const el = $("hitFlash");
+  el.style.background = `radial-gradient(ellipse at center, rgba(${color},0) 48%, rgba(${color},0.28) 100%)`;
+  el.style.transition = "opacity .12s ease-out";
   el.classList.add("on");
-  setTimeout(() => el.classList.remove("on"), t * 1000);
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => { el.style.transition = `opacity ${Math.max(0.25, t)}s ease-in`; el.classList.remove("on"); }, 90);
+}
+function applySettings() {
+  fx.shakeOn = settings.shake === "on";
+  if (!fx.shakeOn) fx.shake = 0;
+  fx.flashScale = settings.flash === "off" ? 0.35 : 1;
+  document.querySelectorAll("#shakeSeg button").forEach((b) => b.classList.toggle("on", b.dataset.v === settings.shake));
+  document.querySelectorAll("#flashSeg button").forEach((b) => b.classList.toggle("on", b.dataset.v === settings.flash));
 }
 
 function onBossCleared() {
@@ -749,8 +1189,8 @@ function onBossCleared() {
 function openShop() {
   state = "shop";
   $("shop").classList.remove("hidden");
-  $("shopCoins").textContent = player.coins;
-  $("shopNext").textContent = `备战 第${level + 1}关 · ${LEVELS[level].name}`;
+  $("shopCoins").textContent = team.coins;
+  $("shopNext").textContent = `备战 第${level + 1}关 · ${LEVELS[level].name}` + (mode.players === 2 ? " · 强化对两名玩家同时生效" : "");
   renderShop();
   SFX.shop();
 }
@@ -759,6 +1199,7 @@ function renderShop() {
   const grid = $("shopGrid");
   grid.innerHTML = "";
   for (const item of SHOP) {
+    if (item.ai && mode.ai === 0) continue;
     const atMax = item.max && item.get && item.get() >= item.max;
     const btn = document.createElement("button");
     btn.type = "button";
@@ -766,10 +1207,16 @@ function renderShop() {
     btn.innerHTML = `<b>${item.name}</b>${item.desc}<div class="price">${atMax ? "已满级" : item.price + " 金币"}</div>`;
     btn.onclick = () => {
       if (atMax) return;
-      if (player.coins < item.price) { showToast("金币不足"); return; }
-      player.coins -= item.price;
-      item.apply();
-      $("shopCoins").textContent = player.coins;
+      if (team.coins < item.price) { showToast("金币不足", 0xff8866); return; }
+      if (item.team) {
+        team.coins -= item.price;
+        pilots.filter((q) => q.enabled).forEach((q) => { q.shield = 3; });
+      } else {
+        team.coins -= item.price;
+        if (item.ai) item.apply();
+        else for (const h of humans()) item.apply(h);
+      }
+      $("shopCoins").textContent = team.coins;
       SFX.pickup();
       updateHud();
       renderShop();
@@ -785,8 +1232,7 @@ function proceedNextLevel() {
 }
 
 function showIntroThenPlay() {
-  beginLevel(level, { keepStats: true });
-  playerMesh.visible = true;
+  beginLevel(level);
   $("hud").classList.add("show");
   $("levelIntro").classList.remove("hidden");
   $("introK").textContent = `第 ${level} 关`;
@@ -799,374 +1245,807 @@ function showIntroThenPlay() {
 function startGame() {
   SFX.ensure();
   SFX.ui();
-  $("menu").classList.add("hidden");
-  $("gameover").classList.add("hidden");
-  $("pause").classList.add("hidden");
-  $("shop").classList.add("hidden");
+  for (const id of ["menu", "gameover", "pause", "shop"]) $(id).classList.add("hidden");
+  configurePilots();
   resetRun();
-  playerMesh.visible = true;
+  document.body.classList.toggle("coop", mode.players === 2);
   showIntroThenPlay();
 }
 
 function endGame(win) {
+  if (state === "gameover") return;
   state = "gameover";
-  if (player.score > best) { best = player.score; saveBest(best); }
+  if (team.score > best) { best = team.score; saveBest(best); }
   $("goTitle").textContent = win ? "征途完成" : "游戏结束";
-  $("goScore").textContent = player.score.toLocaleString();
-  $("goBest").textContent = (win ? "你已穿越五域 · " : "") + "最高分 " + best.toLocaleString();
+  $("goScore").textContent = team.score.toLocaleString();
+  const parts = humans().concat(pilots.filter((p) => p.enabled && !p.human)).map((p) => `${p.def.short} ${p.score.toLocaleString()} 分 / ${p.kills} 击坠`);
+  $("goBest").innerHTML = (win ? "你已穿越五域 · " : "") + "最高分 " + best.toLocaleString() + (parts.length > 1 ? `<br><small>${parts.join(" · ")}</small>` : "");
   $("gameover").classList.remove("hidden");
   $("bossWrap").classList.remove("show");
 }
 
 function backToMenu() {
-  $("pause").classList.add("hidden");
-  $("gameover").classList.add("hidden");
-  $("shop").classList.add("hidden");
-  $("levelIntro").classList.add("hidden");
+  for (const id of ["pause", "gameover", "shop", "levelIntro"]) $(id).classList.add("hidden");
   $("hud").classList.remove("show");
   $("menu").classList.remove("hidden");
   clearEntities();
   level = 1;
   world.build(1, quality);
-  placePlayer(0);
-  playerMesh.visible = true;
+  configurePilots();
+  for (const p of pilots) resetPilot(p);
+  placePilots(0);
   state = "menu";
-  renderer.toneMappingExposure = 1.05;
+  renderer.toneMappingExposure = 0.9;
 }
 
 function togglePause() {
-  if (state === "play") {
-    state = "pause";
-    $("pause").classList.remove("hidden");
-    SFX.ui();
-  } else if (state === "pause") {
-    state = "play";
-    $("pause").classList.add("hidden");
-  }
+  if (state === "play") { state = "pause"; $("pause").classList.remove("hidden"); SFX.ui(); }
+  else if (state === "pause") { state = "play"; $("pause").classList.add("hidden"); }
 }
 
-let toastTimer = 0;
-function showToast(msg) {
-  const el = $("toast");
-  el.textContent = msg;
-  el.classList.add("show");
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove("show"), 1400);
+function showToast(msg, color = 0xf4d27a, icon = null) {
+  const box = $("toasts");
+  const el = document.createElement("div");
+  el.className = "toast";
+  el.style.setProperty("--c", hex(color));
+  el.innerHTML = (icon ? `<span class="ti">${icon}</span>` : "") + `<span>${msg}</span>`;
+  box.appendChild(el);
+  while (box.children.length > 4) box.removeChild(box.firstChild);
+  requestAnimationFrame(() => el.classList.add("show"));
+  setTimeout(() => { el.classList.remove("show"); setTimeout(() => el.remove(), 400); }, 1900);
+}
+
+/* ---------------- HUD ---------------- */
+function buildHud() {
+  const make = (p, side) => {
+    const el = $(side === "left" ? "panelL" : "panelR");
+    if (!p || !p.enabled) { el.innerHTML = ""; el.style.display = "none"; return; }
+    el.style.display = "";
+    el.style.setProperty("--c", hex(p.def.color));
+    el.innerHTML = `
+      <div class="pp-head"><b>${p.def.name}</b><span class="pp-score" data-k="score">0</span></div>
+      <div class="pp-row"><span data-k="lives"></span><span data-k="bombs"></span></div>
+      <div class="pp-row"><span class="pp-pow" data-k="power"></span></div>
+      <div class="pp-ult"><i data-k="ultbar"></i><span data-k="ulttxt">大招 0%</span></div>
+      <div class="pp-icons" data-k="icons"></div>
+      <div class="pp-down" data-k="down">已阵亡 · 等待复活</div>`;
+  };
+  make(P.p1, "left");
+  make(mode.players === 2 ? P.p2 : null, "right");
+  const ai = $("aiDock");
+  ai.innerHTML = pilots.filter((p) => !p.human && p.enabled).map((p) => `
+    <div class="ai-chip" id="chip-${p.id}" style="--c:${hex(p.def.color)}"><b>${p.def.name}</b><i><em></em></i><span>战斗中</span></div>`).join("");
+}
+
+const TIMED_KEYS = ["magnet", "chain", "plasma", "blades", "freeze", "flame", "mirror", "star", "double", "rapid", "reflect"];
+const KEY_HINT = { p1: { bomb: "Q", ult: "E" }, p2: { bomb: "右Shift", ult: "/" } };
+
+function panelHtml(p) {
+  const items = [];
+  const stack = (t, n) => items.push(`<div class="pu" style="--c:${hex(PICKUP_STYLE[t].color)}" title="${PICKUP_STYLE[t].name}"><span>${PICKUP_STYLE[t].icon}</span><sup>${n}</sup></div>`);
+  if (p.spread) stack("spread", p.spread);
+  if (p.laser) stack("laser", p.laser);
+  if (p.missile) stack("missile", p.missile);
+  if (p.wingCount) stack("wingman", p.wingCount);
+  if (p.shield) stack("shield", p.shield);
+  for (const k of TIMED_KEYS) {
+    const v = p.timers[k] || 0;
+    if (v > 0) {
+      const r = clamp(v / PICKUP_STYLE[k].dur, 0, 1);
+      items.push(`<div class="pu timed" style="--c:${hex(PICKUP_STYLE[k].color)}" title="${PICKUP_STYLE[k].name}"><span>${PICKUP_STYLE[k].icon}</span><em style="transform:scaleX(${r.toFixed(3)})"></em><sub>${Math.ceil(v)}</sub></div>`);
+    }
+  }
+  if (slowT > 0) items.push(`<div class="pu timed" style="--c:${hex(PICKUP_STYLE.slow.color)}"><span>缓</span><em style="transform:scaleX(${(slowT / 6).toFixed(3)})"></em><sub>${Math.ceil(slowT)}</sub></div>`);
+  return items.join("");
+}
+
+function updatePanel(p, side) {
+  const el = $(side === "left" ? "panelL" : "panelR");
+  if (!el || !p.enabled || el.style.display === "none") return;
+  const q = (k) => el.querySelector(`[data-k="${k}"]`);
+  q("score").textContent = p.score.toLocaleString();
+  const heart = (on) => `<span class="heart" style="color:${on ? "#ff5d6a" : "#3a2030"}">♥</span>`;
+  q("lives").innerHTML = Array.from({ length: Math.max(3, p.lives) }, (_, i) => heart(i < p.lives)).join("");
+  q("bombs").innerHTML = Array.from({ length: Math.min(p.bombs, 8) }, () => `<span class="bomb-ic"></span>`).join("") + `<small>${KEY_HINT[p.id]?.bomb || ""}</small>`;
+  q("power").innerHTML = "火力 " + Array.from({ length: 5 }, (_, i) => `<i class="pip${i < p.power ? " on" : ""}"></i>`).join("") + ` <small>Lv.${p.power}</small>`;
+  q("ultbar").style.transform = `scaleX(${(p.ult / 100).toFixed(3)})`;
+  q("ulttxt").textContent = p.ult >= 100 ? `大招就绪 [${KEY_HINT[p.id]?.ult || ""}]` : `大招 ${Math.floor(p.ult)}%`;
+  el.classList.toggle("ready", p.ult >= 100);
+  q("icons").innerHTML = panelHtml(p);
+  q("down").style.display = p.state === "down" ? "block" : "none";
+  el.classList.toggle("dead", p.state === "down");
 }
 
 function updateHud() {
-  $("scoreVal").textContent = Math.floor(player.score).toLocaleString();
+  $("scoreVal").textContent = Math.floor(team.score).toLocaleString();
   $("bestVal").textContent = best.toLocaleString();
-  $("coinVal").textContent = "金币 " + player.coins;
-  $("bombCount").textContent = player.bombs;
-  const heart = (on) => `<span class="heart" style="color:${on ? "#ff5d6a" : "#3a2030"};font-size:18px">♥</span>`;
-  $("livesRow").innerHTML = [0, 1, 2, 3, 4].slice(0, Math.max(3, player.lives)).map((_, i) => heart(i < player.lives)).join("");
-  $("bombsRow").innerHTML = Array.from({ length: Math.min(player.bombs, 8) }, () =>
-    `<span class="bomb-ic" style="width:14px;height:14px;border-radius:50%;background:radial-gradient(circle at 40% 35%,#ffe27a,#c97a12);display:inline-block"></span>`
-  ).join("");
-  const items = [];
-  if (player.spread) items.push(["散射 ×" + player.spread, true]);
-  if (player.laser) items.push(["激光 ×" + player.laser, true]);
-  if (player.missile) items.push(["导弹 ×" + player.missile, true]);
-  if (player.wingmen) items.push(["僚机 ×" + player.wingmen, true]);
-  if (player.shield) items.push(["护盾 ×" + player.shield, true]);
-  if (player.magnet > 0) items.push(["磁吸 " + player.magnet.toFixed(0) + "s", true]);
-  if (player.slow > 0) items.push(["减速 " + player.slow.toFixed(0) + "s", true]);
-  if (player.fireLv) items.push(["火力 +" + player.fireLv, true]);
-  $("weaponDock").innerHTML = items.map(([t]) => `<div class="wep">${t}</div>`).join("");
-  shieldMesh.visible = player.shield > 0;
+  $("coinVal").textContent = "金币 " + team.coins;
+  $("bombCount").textContent = P.p1.bombs;
+  updatePanel(P.p1, "left");
+  if (mode.players === 2) updatePanel(P.p2, "right");
+  for (const p of pilots) {
+    if (p.human || !p.enabled) continue;
+    const chip = $("chip-" + p.id);
+    if (!chip) continue;
+    chip.querySelector("em").style.width = (p.state === "alive" ? (p.hp / p.maxHp) * 100 : 0) + "%";
+    chip.querySelector("span").textContent = p.state === "alive" ? (p.ai.target?.type === "boss" ? "集火首领" : p.ai.goal ? "拾取道具" : p.ai.danger > 0.4 ? "规避弹幕" : "战斗中") : `返航中 ${Math.ceil(p.respawnT)}s`;
+    chip.classList.toggle("ko", p.state !== "alive");
+  }
 }
 
 /* ---------------- input ---------------- */
-function isUi(el) {
-  return el && el.closest && el.closest("button, .shop-item, .seg, .panel, .chip, input");
-}
+function isUi(el) { return el && el.closest && el.closest("button, .shop-item, .seg, .panel, .chip, input"); }
+
+const P1_BOMB = ["KeyQ", "KeyB"], P1_ULT = ["KeyE"];
+const P2_BOMB = ["ShiftRight", "Numpad1"], P2_ULT = ["Slash", "Numpad2", "ControlRight"];
+const P2_FIRE = ["Enter", "NumpadEnter", "Numpad0"];
 
 window.addEventListener("keydown", (e) => {
-  const k = e.key;
-  if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", " "].includes(k)) e.preventDefault();
-  keys.add(k.length === 1 ? k.toLowerCase() : k);
-  if (k === "p" || k === "P" || k === "Escape") togglePause();
-  if (k === "b" || k === "B") useBomb();
-  if (k === "Enter" && state === "menu") startGame();
+  const c = e.code;
+  if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space", "Slash", "Enter", "NumpadEnter"].includes(c) && state !== "menu") e.preventDefault();
+  if (c === "Space" || c.startsWith("Arrow")) e.preventDefault();
+  keys.add(c);
+  if (e.repeat) return;
+  if (hangar.open) { if (c === "Enter" || c === "NumpadEnter" || c === "Escape") closeHangar(); return; }
+  if (c === "KeyP" || c === "Escape") togglePause();
+  if (state === "menu" && (c === "Enter" || c === "NumpadEnter")) { startGame(); return; }
+  if (P1_BOMB.includes(c)) useBomb(P.p1);
+  if (P1_ULT.includes(c)) useUlt(P.p1);
+  if (mode.players === 2) {
+    if (P2_BOMB.includes(c)) useBomb(P.p2);
+    if (P2_ULT.includes(c)) useUlt(P.p2);
+  }
 });
-window.addEventListener("keyup", (e) => {
-  const k = e.key;
-  keys.delete(k.length === 1 ? k.toLowerCase() : k);
-  keys.delete(k);
-});
+window.addEventListener("keyup", (e) => { keys.delete(e.code); });
+window.addEventListener("blur", () => keys.clear());
 
 function setPointerFromEvent(ev, down) {
-  const x = ev.clientX, y = ev.clientY;
-  pointer.set((x / window.innerWidth) * 2 - 1, -(y / window.innerHeight) * 2 + 1);
+  pointer.set((ev.clientX / window.innerWidth) * 2 - 1, -(ev.clientY / window.innerHeight) * 2 + 1);
   if (down != null) pointerActive = down;
 }
-
-window.addEventListener("mousedown", (e) => {
-  if (isUi(e.target)) return;
-  SFX.ensure();
-  setPointerFromEvent(e, true);
-});
+window.addEventListener("mousedown", (e) => { if (isUi(e.target)) return; SFX.ensure(); setPointerFromEvent(e, true); });
 window.addEventListener("mousemove", (e) => { if (pointerActive) setPointerFromEvent(e); });
 window.addEventListener("mouseup", () => { pointerActive = false; });
 window.addEventListener("touchstart", (e) => {
   if (isUi(e.target)) return;
   SFX.ensure();
-  const t = e.changedTouches[0];
-  setPointerFromEvent(t, true);
+  setPointerFromEvent(e.changedTouches[0], true);
   e.preventDefault();
 }, { passive: false });
-window.addEventListener("touchmove", (e) => {
-  const t = e.changedTouches[0];
-  setPointerFromEvent(t, true);
-  e.preventDefault();
-}, { passive: false });
-window.addEventListener("touchend", (e) => {
-  if (!e.touches.length) pointerActive = false;
-}, { passive: true });
+window.addEventListener("touchmove", (e) => { setPointerFromEvent(e.changedTouches[0], true); e.preventDefault(); }, { passive: false });
+window.addEventListener("touchend", (e) => { if (!e.touches.length) pointerActive = false; }, { passive: true });
+document.addEventListener("visibilitychange", () => { if (document.hidden && state === "play") togglePause(); });
 
-document.addEventListener("visibilitychange", () => {
-  if (document.hidden && state === "play") togglePause();
-});
+// 手柄（Gamepad API）：最多 2 个手柄
+const padState = { p1: null, p2: null };
+const padPrev = {};
+function pollPads() {
+  const list = (navigator.getGamepads ? Array.from(navigator.getGamepads()) : []).filter(Boolean);
+  padState.p1 = padState.p2 = null;
+  if (mode.players === 2) {
+    if (list.length >= 2) { padState.p1 = list[0]; padState.p2 = list[1]; }
+    else if (list.length === 1) padState.p2 = list[0];
+  } else if (list.length) padState.p1 = list[0];
+  for (const id of ["p1", "p2"]) {
+    const gp = padState[id];
+    if (!gp) continue;
+    const btn = (i) => !!(gp.buttons[i] && gp.buttons[i].pressed);
+    const prev = padPrev[gp.index] || {};
+    const edge = (i) => btn(i) && !prev[i];
+    if (edge(1) || edge(2)) useBomb(P[id]);
+    if (edge(3)) useUlt(P[id]);
+    if (edge(9)) { if (state === "menu") startGame(); else togglePause(); }
+    if (edge(0) && state === "menu") startGame();
+    const cur = {};
+    for (let i = 0; i < gp.buttons.length; i++) cur[i] = btn(i);
+    padPrev[gp.index] = cur;
+  }
+}
+function padAxes(id) {
+  const gp = padState[id];
+  if (!gp) return [0, 0, false];
+  const dz = (v) => (Math.abs(v) < 0.18 ? 0 : v);
+  let x = dz(gp.axes[0] || 0), y = -dz(gp.axes[1] || 0);
+  const b = (i) => !!(gp.buttons[i] && gp.buttons[i].pressed);
+  if (b(14)) x = -1; if (b(15)) x = 1; if (b(12)) y = 1; if (b(13)) y = -1;
+  return [x, y, b(0)];
+}
 
-/* ---------------- update ---------------- */
-function steer(dt) {
-  let ax = 0, ay = 0;
-  if (keys.has("arrowleft") || keys.has("a")) ax -= 1;
-  if (keys.has("arrowright") || keys.has("d")) ax += 1;
-  if (keys.has("arrowdown") || keys.has("s")) ay -= 1;
-  if (keys.has("arrowup") || keys.has("w")) ay += 1;
-  const acc = 70;
-  player.vx += ax * acc * dt;
-  player.vy += ay * acc * dt;
-  player.vx *= Math.pow(0.08, dt);
-  player.vy *= Math.pow(0.08, dt);
-  if (!ax) player.vx *= Math.pow(0.02, dt);
-  if (!ay) player.vy *= Math.pow(0.02, dt);
+/* ---------------- pilot motion ---------------- */
+function humanInput(p) {
+  let ax = 0, ay = 0, fire = false;
+  const k = (c) => keys.has(c);
+  const coop = mode.players === 2;
+  if (p.id === "p1") {
+    if (k("KeyA") || (!coop && k("ArrowLeft"))) ax -= 1;
+    if (k("KeyD") || (!coop && k("ArrowRight"))) ax += 1;
+    if (k("KeyS") || (!coop && k("ArrowDown"))) ay -= 1;
+    if (k("KeyW") || (!coop && k("ArrowUp"))) ay += 1;
+    fire = k("Space");
+  } else {
+    if (k("ArrowLeft")) ax -= 1;
+    if (k("ArrowRight")) ax += 1;
+    if (k("ArrowDown")) ay -= 1;
+    if (k("ArrowUp")) ay += 1;
+    fire = P2_FIRE.some(k);
+  }
+  const [gx, gy, gf] = padAxes(p.id);
+  ax = clamp(ax + gx, -1, 1); ay = clamp(ay + gy, -1, 1);
+  return [ax, ay, fire || gf];
+}
 
-  if (pointerActive && (state === "play" || state === "intro")) {
-    playPlane.setFromNormalAndCoplanarPoint(tmp.set(0, 0, 1), playerMesh.position);
+function steerHuman(p, dt) {
+  const [ax, ay, fire] = humanInput(p);
+  p.focus = fire;
+  const acc = 70 * (p.craft?.speed || 1);
+  p.vx += ax * acc * dt;
+  p.vy += ay * acc * dt;
+  p.vx *= Math.pow(0.08, dt);
+  p.vy *= Math.pow(0.08, dt);
+  if (!ax) p.vx *= Math.pow(0.02, dt);
+  if (!ay) p.vy *= Math.pow(0.02, dt);
+  const pos = p.mesh.position;
+  const usePointer = p.id === "p1" && pointerActive && (state === "play" || state === "intro");
+  let tx = p.vx, ty = p.vy;
+  if (usePointer) {
+    playPlane.setFromNormalAndCoplanarPoint(tmp.set(0, 0, 1), pos);
     raycaster.setFromCamera(pointer, camera);
     if (raycaster.ray.intersectPlane(playPlane, hitPoint)) {
-      want.set(hitPoint.x, hitPoint.y + 1.6, playerMesh.position.z);
-      playerMesh.position.x = THREE.MathUtils.lerp(playerMesh.position.x, want.x, 1 - Math.exp(-10 * dt));
-      playerMesh.position.y = THREE.MathUtils.lerp(playerMesh.position.y, want.y, 1 - Math.exp(-10 * dt));
+      want.set(hitPoint.x, hitPoint.y + 1.6, pos.z);
+      pos.x = lerp(pos.x, want.x, 1 - Math.exp(-10 * dt));
+      pos.y = lerp(pos.y, want.y, 1 - Math.exp(-10 * dt));
+      tx = want.x - pos.x; ty = want.y - pos.y;
     }
   } else {
-    playerMesh.position.x += player.vx * dt;
-    playerMesh.position.y += player.vy * dt;
+    pos.x += p.vx * dt;
+    pos.y += p.vy * dt;
   }
-  playerMesh.position.x = clamp(playerMesh.position.x, -XBOUND, XBOUND);
-  playerMesh.position.y = clamp(playerMesh.position.y, YMIN, YMAX);
+  pos.x = clamp(pos.x, -XBOUND, XBOUND);
+  pos.y = clamp(pos.y, YMIN, YMAX);
+  pos.z = scrollZ + p.zOff;
+  orient(p, tx, ty, dt);
+}
 
-  const tx = pointerActive ? (want.x - playerMesh.position.x) : player.vx;
-  const ty = pointerActive ? (want.y - playerMesh.position.y) : player.vy;
-  player.bank = THREE.MathUtils.lerp(player.bank, -clamp(tx * 0.08, -0.6, 0.6), 1 - Math.exp(-8 * dt));
-  player.pitch = THREE.MathUtils.lerp(player.pitch, clamp(ty * 0.05, -0.4, 0.4), 1 - Math.exp(-8 * dt));
-  playerMesh.rotation.z = player.bank;
-  playerMesh.rotation.x = player.pitch;
+function orient(p, tx, ty, dt) {
+  p.bank = lerp(p.bank, -clamp(tx * 0.08, -0.65, 0.65), 1 - Math.exp(-8 * dt));
+  p.pitch = lerp(p.pitch, clamp(ty * 0.05, -0.4, 0.4), 1 - Math.exp(-8 * dt));
+  p.mesh.rotation.z = p.bank;
+  p.mesh.rotation.x = p.pitch;
+}
 
-  const flameL = playerMesh.getObjectByName("flameL");
-  const flameR = playerMesh.getObjectByName("flameR");
-  const s = 0.85 + Math.sin(time * 30) * 0.15;
-  if (flameL) flameL.scale.set(s, 1.1 + Math.random() * 0.3, s);
-  if (flameR) flameR.scale.set(s, 1.1 + Math.random() * 0.3, s);
+/** AI 队友：威胁预测规避 + 目标评分 + 平滑转向（加速度限制，无抖动） */
+function steerAI(p, dt) {
+  const ai = p.ai;
+  const pos = p.mesh.position;
+  const slot = p.id === "ai1" ? -1 : 1;
+  ai.retarget -= dt;
+  ai.bombCd -= dt;
+  if (ai.retarget <= 0 || (ai.target && ai.target.dead)) {
+    ai.retarget = 0.35 + Math.random() * 0.1;
+    let bestE = null, bs = -1e9;
+    const cand = boss && !boss.dead ? enemies.concat([boss]) : enemies;
+    for (const e of cand) {
+      if (e.dead) continue;
+      const q = e.mesh.position;
+      const dz = scrollZ - q.z;
+      if (dz < 6 || dz > 175) continue;
+      let s = -(Math.abs(q.x - pos.x) * 1.0 + Math.abs(q.y - pos.y) * 0.6 + dz * 0.22);
+      if (e.fire) s += 10;
+      if (e.type === "gunship") s += 16;
+      if (e.type === "boss") s += 45;
+      if (e.ai === "dive" || e.ai === "aim") s += 12;
+      if (e === ai.target) s += 9;
+      // 两名 AI 尽量分工
+      for (const o of pilots) if (o !== p && !o.human && o.ai.target === e && e.type !== "boss") s -= 8;
+      if (s > bs) { bs = s; bestE = e; }
+    }
+    ai.target = bestE;
+    ai.goal = null;
+    let gd = 34;
+    for (const u of pickups) {
+      if (!u.aiWant) continue;
+      const d = u.mesh.position.distanceTo(pos);
+      if (d > gd) continue;
+      const humanCloser = aliveHumans().some((h) => h.mesh.position.distanceTo(u.mesh.position) < d * 0.8);
+      if (humanCloser) continue;
+      gd = d; ai.goal = u;
+    }
+  }
+  // 1) 期望位置：编队 → 目标 → 道具
+  const leaders = aliveHumans();
+  const lead = leaders.length ? leaders[0].mesh.position : anchor;
+  let gx = lead.x + slot * 6.5, gy = lead.y + 0.6 + Math.sin(time * 0.6 + ai.wob) * 0.8;
+  if (ai.target) {
+    const q = ai.target.mesh.position;
+    if (ai.target.type === "boss") { gx = q.x + slot * 5 + Math.sin(time * 0.5 + ai.wob) * 3; gy = clamp(q.y - 1, YMIN + 1, YMAX - 2); }
+    else { gx = lerp(gx, q.x, 0.8); gy = lerp(gy, clamp(q.y, YMIN + 1, YMAX - 1), 0.65); }
+  }
+  if (ai.goal && pickups.includes(ai.goal)) { gx = ai.goal.mesh.position.x; gy = ai.goal.mesh.position.y; }
+  else ai.goal = null;
+  // 与队友保持间距
+  for (const o of activePilots()) {
+    if (o === p) continue;
+    const dx = pos.x - o.mesh.position.x, dy = pos.y - o.mesh.position.y;
+    const d2 = dx * dx + dy * dy;
+    if (d2 < 12) { const d = Math.sqrt(d2) || 0.01; gx += (dx / d) * (3.5 - d) * 1.5; gy += (dy / d) * (3.5 - d) * 1.5; }
+  }
+  gx = clamp(gx, -XBOUND + 0.5, XBOUND - 0.5);
+  gy = clamp(gy, YMIN + 0.5, YMAX - 0.5);
+
+  // 2) 威胁预测：计算每颗敌弹的最近接近点
+  let ax = 0, ay = 0, danger = 0;
+  const pv = tmp.set(p.vx, p.vy, -forward);
+  const consider = (q, vel, rad) => {
+    const rx = q.x - pos.x, ry = q.y - pos.y, rz = q.z - pos.z;
+    if (rz > 3 || rz < -90) return;
+    const vx = vel.x - pv.x, vy = vel.y - pv.y, vz = vel.z - pv.z;
+    const vv = vx * vx + vy * vy + vz * vz + 1e-6;
+    let t = -(rx * vx + ry * vy + rz * vz) / vv;
+    if (t < 0 || t > 0.9) return;
+    const cx = rx + vx * t, cy = ry + vy * t, cz = rz + vz * t;
+    const d = Math.sqrt(cx * cx + cy * cy + cz * cz);
+    const R = rad + 2.6;
+    if (d > R) return;
+    const w = ((R - d) / R) * (1 - t / 0.9) * 1.6;
+    let nx = -cx, ny = -cy;
+    const nl = Math.hypot(nx, ny);
+    if (nl < 0.05) { nx = pos.x > 0 ? -1 : 1; ny = pos.y > 5 ? -0.3 : 0.3; } else { nx /= nl; ny /= nl; }
+    ax += nx * w; ay += ny * w; danger += w;
+  };
+  for (const b of ebullets) consider(b.mesh.position, b.vel, b.radius);
+  for (const e of enemies) if (!e.dead) consider(e.mesh.position, e.vel || tmp2.set(0, 0, 0), e.radius);
+  // 边界：若躲避方向被墙挡住则反向
+  if (pos.x > XBOUND - 1.5 && ax > 0) ax = -Math.abs(ax) - 0.3;
+  if (pos.x < -XBOUND + 1.5 && ax < 0) ax = Math.abs(ax) + 0.3;
+  if (pos.y > YMAX - 1 && ay > 0) ay = -Math.abs(ay);
+  if (pos.y < YMIN + 1 && ay < 0) ay = Math.abs(ay);
+  // 低通滤波 → 不抖动
+  const f = 1 - Math.exp(-10 * dt);
+  ai.ax = lerp(ai.ax, ax, f);
+  ai.ay = lerp(ai.ay, ay, f);
+  ai.danger = lerp(ai.danger || 0, danger, f);
+
+  let dvx = clamp((gx - pos.x) * 2.4, -17, 17);
+  let dvy = clamp((gy - pos.y) * 2.4, -13, 13);
+  if (ai.danger > 0.02) {
+    const k = clamp(ai.danger * 1.6, 0, 1);
+    const l = Math.hypot(ai.ax, ai.ay) || 1;
+    dvx = lerp(dvx, (ai.ax / l) * 24, k);
+    dvy = lerp(dvy, (ai.ay / l) * 20, k);
+  }
+  // 3) 加速度受限的平滑转向
+  const maxA = 95 * dt;
+  let ddx = dvx - p.vx, ddy = dvy - p.vy;
+  const dl = Math.hypot(ddx, ddy);
+  if (dl > maxA) { ddx *= maxA / dl; ddy *= maxA / dl; }
+  p.vx += ddx; p.vy += ddy;
+  pos.x = clamp(pos.x + p.vx * dt, -XBOUND, XBOUND);
+  pos.y = clamp(pos.y + p.vy * dt, YMIN, YMAX);
+  pos.z = scrollZ + p.zOff + Math.sin(time * 0.9 + ai.wob) * 0.6;
+  orient(p, p.vx, p.vy, dt);
+  p.focus = !!(ai.target && ai.target.type === "boss");
+  // 4) 战术：危急时投弹，大招择机释放
+  if (state === "play") {
+    if (ai.danger > 2.6 && p.bombs > 0 && ai.bombCd <= 0) { useBomb(p); ai.bombCd = 12; }
+    if (p.ult >= 100 && ((boss && !boss.dead) || enemies.length > 8)) useUlt(p);
+  }
+}
+
+function animatePilot(p, dt) {
+  const m = p.mesh;
+  // 尾焰：平滑的低频起伏（不再逐帧随机闪烁）
+  const wob = Math.sin(time * 7 + p.ai.wob) * 0.5 + Math.sin(time * 11.3 + p.ai.wob * 2) * 0.5;
+  const s = 0.94 + wob * 0.05;
+  const boost = (p.ultT > 0 ? 1.45 : 1) * (1 + clamp(-p.vy * 0.004, -0.1, 0.1));
+  if (!p.parts) p.parts = { fl: ["flameL", "flameR"].map((n) => m.getObjectByName(n)).filter(Boolean), el: ["engLightL", "engLightR"].map((n) => m.getObjectByName(n)).filter(Boolean), nav: ["navL", "navR"].map((n) => m.getObjectByName(n)).filter(Boolean) };
+  for (const fl of p.parts.fl) fl.scale.set(s, (1.15 + wob * 0.08) * boost, s);
   const lq = quality === "low" ? 0 : 1;
-  const ll = playerMesh.getObjectByName("engLightL");
-  const lr = playerMesh.getObjectByName("engLightR");
-  if (ll) ll.intensity = 2.2 * lq * (0.8 + Math.random() * 0.4);
-  if (lr) lr.intensity = 2.2 * lq * (0.8 + Math.random() * 0.4);
+  for (const l of p.parts.el) l.intensity = 1.8 * lq * (0.95 + wob * 0.05);
+  // 航行灯：柔和呼吸，不硬闪
+  const glow = 0.5 + 0.9 * Math.pow(0.5 + 0.5 * Math.sin(time * 2.2 + p.ai.wob), 2);
+  for (const l of p.parts.nav) l.material.emissiveIntensity = glow;
+  if (p.state !== "alive" || state === "gameover") m.visible = false;
+  else m.visible = true;
+  // 无敌：柔和半透明脉动（约 1.3 Hz），替代硬闪烁
+  if (m.visible && p.invuln > 0 && state !== "menu") setGhost(p, true, 0.5 + 0.22 * Math.sin(time * 8));
+  else setGhost(p, false);
 
-  if (player.lives <= 0 || state === "gameover") {
-    playerMesh.visible = false;
-  } else if (state === "menu") {
-    playerMesh.visible = true;
-  } else if (player.invuln > 0) {
-    playerMesh.visible = Math.sin(time * 16) > -0.55;
-  } else {
-    playerMesh.visible = true;
+  const star = (p.timers.star || 0) > 0;
+  const refl = (p.timers.reflect || 0) > 0;
+  const sh = p.shieldMesh;
+  sh.visible = m.visible && (p.shield > 0 || star || refl || p.ultT > 0);
+  if (sh.visible) {
+    sh.rotation.y += dt * 1.5;
+    if (star) sh.material.color.setHSL((time * 0.25) % 1, 0.75, 0.6);
+    else if (refl) sh.material.color.set(0x5effa0);
+    else sh.material.color.set(0x66eeff);
+    sh.material.emissive.copy(sh.material.color).multiplyScalar(0.5);
+    sh.material.opacity = (star ? 0.22 : 0.12) + Math.sin(time * 2.5) * 0.03;
   }
-
-  shieldMesh.visible = player.shield > 0;
-  if (shieldMesh.visible) {
-    shieldMesh.rotation.y += dt * 1.5;
-    shieldMesh.material.opacity = 0.14 + Math.sin(time * 6) * 0.05;
+  // 引擎尾迹（热浪粒子）
+  if (m.visible && quality !== "low" && state !== "menu") {
+    for (const ex of (p.model?.userData.exhaust || [])) {
+      tmp.set(ex[0], ex[1], ex[2] + 0.2);
+      p.model.localToWorld(tmp);
+      if (Math.random() < (quality === "ultra" ? 0.9 : 0.5)) fx.spawn(tmp, p.def.color, 0.5, 0.18, 0.13, tmp2.set(rand(-0.4, 0.4), rand(-0.4, 0.4), 6));
+    }
   }
-
-  wingmenMeshes.forEach((w, i) => {
-    const on = player.wingmen > i && state !== "menu";
-    w.visible = on && playerMesh.visible;
+  // 僚机
+  p.wingmen.forEach((w, i) => {
+    const on = p.wingCount > i && state !== "menu" && p.state === "alive";
+    w.visible = on && m.visible;
     if (!on) return;
-    const off = i === 0 ? -3.2 : 3.2;
-    tmp.set(playerMesh.position.x + off, playerMesh.position.y - 0.2, playerMesh.position.z + 2.4);
+    tmp.set(m.position.x + (i === 0 ? -3.2 : 3.2), m.position.y - 0.2, m.position.z + 2.4);
     w.position.lerp(tmp, 1 - Math.exp(-6 * dt));
-    w.rotation.z = player.bank * 0.7;
-    w.rotation.x = player.pitch * 0.7;
+    w.rotation.z = p.bank * 0.7;
+    w.rotation.x = p.pitch * 0.7;
+  });
+  // 分身镜像
+  const mir = (p.timers.mirror || 0) > 0 && p.state === "alive";
+  p.mirrors.forEach((g, i) => {
+    g.visible = mir && m.visible;
+    if (!g.visible) return;
+    const side = i ? 1 : -1;
+    tmp.set(m.position.x + side * (4.6 + Math.sin(time * 2) * 0.6), m.position.y + Math.cos(time * 2 + i) * 0.5, m.position.z + 1);
+    g.position.lerp(tmp, 1 - Math.exp(-8 * dt));
+    g.rotation.z = p.bank;
+    g.children.forEach((c) => { if (c.material) c.material.opacity = 0.3 + Math.sin(time * 3 + i) * 0.06; });
+  });
+  // 环绕飞刃
+  const bl = (p.timers.blades || 0) > 0 && p.state === "alive";
+  p.blades.forEach((b, i) => {
+    b.visible = bl;
+    if (!bl) return;
+    const a = time * 4.2 + (i / 4) * Math.PI * 2;
+    b.position.set(m.position.x + Math.cos(a) * 3.4, m.position.y + Math.sin(a) * 1.6, m.position.z + Math.sin(a) * 2.6);
+    b.rotation.y += dt * 22;
   });
 }
 
-function updateWeapons(dt, wdt) {
-  if (state !== "play") {
-    laserBeam.visible = false;
-    return;
-  }
-  const rate = 0.13 - player.fireLv * 0.02;
-  player.fireCd -= dt;
-  if (player.fireCd <= 0) {
-    firePlayer();
-    player.fireCd = rate;
-  }
-  if (player.missile > 0) {
-    player.missileCd -= dt;
-    if (player.missileCd <= 0) {
-      for (let i = 0; i < player.missile; i++) setTimeout(() => { if (state === "play") launchMissile(); }, i * 120);
-      player.missileCd = 1.25;
-    }
-  }
-  if (player.laser > 0) {
-    const len = 70 + player.laser * 10;
-    laserBeam.visible = true;
-    const outer = laserBeam.getObjectByName("outer");
-    const inner = laserBeam.getObjectByName("inner");
-    if (outer) { outer.scale.set(1, len, 1); outer.position.z = -len / 2 - 1; }
-    if (inner) { inner.scale.set(1, len, 1); inner.position.z = -len / 2 - 1; }
-    laserBeam.children.forEach((c) => { if (c.material) c.material.opacity = 0.45 + Math.random() * 0.45; });
-    if (Math.random() < 0.2) SFX.laser();
-    const dps = 14 * player.laser * wdt;
-    const origin = playerMesh.position;
-    const hitLaser = (e) => {
-      const q = e.mesh.position;
-      const dz = origin.z - q.z;
-      if (dz < 0 || dz > len) return;
-      const dx = q.x - origin.x, dy = q.y - origin.y;
-      if (dx * dx + dy * dy < (e.radius + 0.6) * (e.radius + 0.6)) damageEnemy(e, dps);
-    };
-    for (const e of enemies) hitLaser(e);
-    if (boss && !boss.dead) hitLaser(boss);
-  } else laserBeam.visible = false;
+/* ---------------- weapons ---------------- */
+function inBeam(origin, q, len, rad) {
+  const dz = origin.z - q.z;
+  if (dz < 0 || dz > len) return false;
+  const dx = q.x - origin.x, dy = q.y - origin.y;
+  return dx * dx + dy * dy < rad * rad;
 }
 
+function updateWeapons(p, dt, wdt) {
+  if (state !== "play" || p.state !== "alive") { p.laserBeam.visible = false; p.ultBeam.visible = false; return; }
+  const origin = p.mesh.position;
+  const rapid = (p.timers.rapid || 0) > 0;
+  const rate = (0.13 - (p.power - 1) * 0.012) * (rapid ? 0.5 : 1) * (p.focus ? 0.85 : 1) * (p.human ? 1 : 1.25) / (p.craft?.rate || 1);
+  p.fireCd -= dt;
+  if (p.fireCd <= 0) { fireMain(p); p.fireCd = rate; }
+  if ((p.timers.plasma || 0) > 0) {
+    p.plasmaCd -= dt;
+    if (p.plasmaCd <= 0) { firePlasma(p); p.plasmaCd = 0.5; }
+  }
+  if ((p.timers.chain || 0) > 0) {
+    p.chainCd -= dt;
+    if (p.chainCd <= 0) { chainLightning(p); p.chainCd = 0.42; }
+  }
+  if (p.missile > 0) {
+    p.missileCd -= dt;
+    if (p.missileCd <= 0) {
+      for (let i = 0; i < p.missile; i++) setTimeout(() => { if (state === "play") launchMissile(p); }, i * 120);
+      p.missileCd = p.human ? 1.25 : 1.6;
+    }
+  }
+  // laser
+  if (p.laser > 0) {
+    const len = 70 + p.laser * 10;
+    p.laserBeam.visible = true;
+    const outer = p.laserBeam.getObjectByName("outer");
+    const inner = p.laserBeam.getObjectByName("inner");
+    if (outer) { outer.scale.set(1, len, 1); outer.position.z = -len / 2 - 1; }
+    if (inner) { inner.scale.set(1, len, 1); inner.position.z = -len / 2 - 1; }
+    p.laserBeam.children.forEach((c) => { if (c.material) c.material.opacity = 0.45 + Math.random() * 0.45; });
+    if (p.human && Math.random() < 0.2) SFX.laser();
+    const dps = 14 * p.laser * wdt;
+    for (const e of enemies) if (!e.dead && inBeam(origin, e.mesh.position, len, e.radius + 0.6)) damageEnemy(e, dps, p);
+    if (boss && !boss.dead && inBeam(origin, boss.mesh.position, len, boss.radius + 0.6)) damageEnemy(boss, dps, p);
+  } else p.laserBeam.visible = false;
+  // flame thrower
+  if ((p.timers.flame || 0) > 0) {
+    const n = quality === "low" ? 2 : 5;
+    for (let i = 0; i < n; i++) {
+      tmp.set(origin.x + rand(-0.3, 0.3), origin.y + rand(-0.2, 0.2), origin.z - 2.4);
+      const m = fx.spawn(tmp, pick([0xff6a1a, 0xffb347, 0xffe08a, 0xff3a10]), 0, rand(0.22, 0.34), rand(0.35, 0.7), tmp2.set(rand(-7, 7), rand(-5, 5), -forward - rand(50, 70)));
+      m.userData.grav = -6;
+    }
+    for (const e of enemies) {
+      if (e.dead) continue;
+      const q = e.mesh.position;
+      const dz = origin.z - q.z;
+      if (dz < 0 || dz > 22) continue;
+      const r = 1.2 + dz * 0.2 + e.radius;
+      if ((q.x - origin.x) ** 2 + (q.y - origin.y) ** 2 < r * r) damageEnemy(e, 34 * wdt, p);
+    }
+    if (boss && !boss.dead && origin.distanceTo(boss.mesh.position) < boss.radius + 20) damageEnemy(boss, 18 * wdt, p);
+    if (p.human && Math.random() < 0.15) SFX.flame();
+  }
+  // blades
+  if ((p.timers.blades || 0) > 0) {
+    for (const b of p.blades) {
+      for (const e of enemies) if (!e.dead && b.position.distanceTo(e.mesh.position) < e.radius + 1) damageEnemy(e, 32 * wdt, p);
+      if (boss && !boss.dead && b.position.distanceTo(boss.mesh.position) < boss.radius + 1) damageEnemy(boss, 16 * wdt, p);
+    }
+  }
+  // star ramming
+  if ((p.timers.star || 0) > 0) {
+    for (const e of enemies) if (!e.dead && e.mesh.position.distanceTo(origin) < e.radius + 1.8) damageEnemy(e, 60, p);
+    if (Math.random() < 0.6) fx.spawn(origin, new THREE.Color().setHSL(Math.random(), 1, 0.6).getHex(), 6, 0.35, 0.2);
+  }
+  // ultimate beam
+  if (p.ultT > 0) {
+    p.ultT -= dt;
+    const len = 150;
+    p.ultBeam.visible = true;
+    for (const n of ["outer", "inner"]) {
+      const c = p.ultBeam.getObjectByName(n);
+      const w = (0.95 + Math.sin(time * 9) * 0.05) * Math.min(1, p.ultT * 2);
+      c.scale.set(w, len, w);
+      c.position.z = -len / 2 - 1;
+    }
+    fx.addShake(0.2);
+    const dps = 140 * wdt;
+    for (const e of enemies) if (!e.dead && inBeam(origin, e.mesh.position, len, e.radius + 3.6)) damageEnemy(e, dps, p);
+    if (boss && !boss.dead && inBeam(origin, boss.mesh.position, len, boss.radius + 3.6)) damageEnemy(boss, 55 * wdt, p);
+    for (let i = ebullets.length - 1; i >= 0; i--) {
+      const b = ebullets[i];
+      if (inBeam(origin, b.mesh.position, len, 4.2)) { scene.remove(b.mesh); ebullets.splice(i, 1); }
+    }
+    if (Math.random() < 0.7) fx.spawn(tmp.set(origin.x + rand(-2, 2), origin.y + rand(-2, 2), origin.z - rand(5, 100)), p.def.color, 8, 0.3, 0.5);
+    if (p.ultT <= 0) p.ultBeam.visible = false;
+  } else p.ultBeam.visible = false;
+}
+
+/* ---------------- bullets ---------------- */
 function updateBullets(dt) {
-  const pz = playerMesh.position.z;
+  const pz = scrollZ;
   for (let i = bullets.length - 1; i >= 0; i--) {
     const b = bullets[i];
     b.life -= dt;
     b.mesh.position.addScaledVector(b.vel, dt);
     b.mesh.lookAt(b.mesh.position.x + b.vel.x, b.mesh.position.y + b.vel.y, b.mesh.position.z + b.vel.z);
-    if (b.life <= 0 || b.mesh.position.z < pz - 220) {
-      scene.remove(b.mesh); bullets.splice(i, 1); continue;
-    }
+    if (b.plasma) b.mesh.rotation.z += dt * 8;
+    if (b.life <= 0 || b.mesh.position.z < pz - 230) { scene.remove(b.mesh); bullets.splice(i, 1); continue; }
     let hit = false;
     for (const e of enemies) {
       if (e.dead) continue;
       if (b.mesh.position.distanceTo(e.mesh.position) < e.radius + b.radius) {
-        damageEnemy(e, b.dmg); hit = true; break;
+        if (b.pierce) {
+          if (b.hit.has(e)) continue;
+          b.hit.add(e);
+          damageEnemy(e, b.dmg, b.owner);
+          fx.spark(e.mesh.position, 0xb8a8ff);
+        } else {
+          damageEnemy(e, b.dmg, b.owner);
+          if (b.freeze) freezeEnemy(e);
+          hit = true;
+          break;
+        }
       }
     }
     if (!hit && boss && !boss.dead && b.mesh.position.distanceTo(boss.mesh.position) < boss.radius + b.radius) {
-      damageEnemy(boss, b.dmg); hit = true;
+      if (b.pierce) damageEnemy(boss, b.dmg * dt * 6, b.owner);
+      else { damageEnemy(boss, b.dmg, b.owner); if (b.freeze) freezeEnemy(boss); hit = true; }
     }
     if (hit) { scene.remove(b.mesh); bullets.splice(i, 1); }
   }
+  const act = state === "play" ? activePilots() : [];
   for (let i = ebullets.length - 1; i >= 0; i--) {
     const b = ebullets[i];
     b.life -= dt;
     b.mesh.position.addScaledVector(b.vel, dt);
-    if (b.life <= 0 || b.mesh.position.z > pz + 20) {
-      scene.remove(b.mesh); ebullets.splice(i, 1); continue;
+    if (b.life <= 0 || b.mesh.position.z > pz + 20) { scene.remove(b.mesh); ebullets.splice(i, 1); continue; }
+    let gone = false;
+    // 飞刃抵消
+    for (const p of act) {
+      if (!((p.timers.blades || 0) > 0)) continue;
+      for (const bl of p.blades) if (bl.position.distanceTo(b.mesh.position) < 1.2 + b.radius) { gone = true; fx.spark(b.mesh.position, 0xc0f0ff); break; }
+      if (gone) break;
     }
-    if (state === "play" && player.lives > 0 && b.mesh.position.distanceTo(playerMesh.position) < 1.15 + b.radius) {
-      scene.remove(b.mesh); ebullets.splice(i, 1); hurtPlayer();
+    // 黑洞吞噬
+    if (!gone) for (const h of holes) {
+      const d = h.mesh.position.distanceTo(b.mesh.position);
+      if (d < 7) { gone = true; break; }
+      if (d < 34) b.vel.lerp(tmp.subVectors(h.mesh.position, b.mesh.position).normalize().multiplyScalar(50), 1 - Math.exp(-3 * dt));
     }
+    if (!gone) for (const p of act) {
+      const R = (p.human ? 1.15 : 0.95) + b.radius;
+      if (b.mesh.position.distanceTo(p.mesh.position) < R) {
+        if ((p.timers.reflect || 0) > 0) {
+          spawnBullet(b.mesh.position.x, b.mesh.position.y, b.mesh.position.z - 1, -b.vel.x * 0.5, -b.vel.y * 0.5, -Math.max(120, Math.abs(b.vel.z) * 2.5), 3 + p.power * 0.5, 0x5effa0, "player", 0.35, { owner: p });
+          fx.spark(b.mesh.position, 0x5effa0);
+          SFX.reflect();
+        } else hurtPilot(p);
+        gone = true;
+        break;
+      }
+    }
+    if (gone) { scene.remove(b.mesh); ebullets.splice(i, 1); }
   }
   for (let i = missiles.length - 1; i >= 0; i--) {
     const m = missiles[i];
     m.life -= dt;
-    if (!m.target || m.target.dead) m.target = nearestEnemy();
+    if (!m.target || m.target.dead) m.target = nearestEnemy(m.mesh.position);
     if (m.target && !m.target.dead) {
       tmp.subVectors(m.target.mesh.position, m.mesh.position).normalize().multiplyScalar(130);
       m.vel.lerp(tmp, 1 - Math.exp(-5 * dt));
     }
     m.mesh.position.addScaledVector(m.vel, dt);
     m.mesh.lookAt(m.mesh.position.x + m.vel.x, m.mesh.position.y + m.vel.y, m.mesh.position.z + m.vel.z);
+    if (quality !== "low" && Math.random() < 0.6) fx.trail(m.mesh.position, 0xffaa66, 0.14);
     let hit = false;
     const check = (e) => {
-      if (e && !e.dead && m.mesh.position.distanceTo(e.mesh.position) < e.radius + m.radius) {
-        damageEnemy(e, m.dmg); return true;
-      }
+      if (e && !e.dead && m.mesh.position.distanceTo(e.mesh.position) < e.radius + m.radius) { damageEnemy(e, m.dmg, m.owner); return true; }
       return false;
     };
     if (m.target) hit = check(m.target);
-    if (!hit) {
-      for (const e of enemies) { if (check(e)) { hit = true; break; } }
-      if (!hit) check(boss);
-    }
+    if (!hit) { for (const e of enemies) { if (check(e)) { hit = true; break; } } if (!hit) hit = check(boss); }
     if (hit || m.life <= 0) {
-      if (hit) fx.explode(m.mesh.position, { color: 0xff8844, count: 14, speed: 12, size: 0.16 });
+      if (hit) fx.explode(m.mesh.position, { color: 0xff8844, count: 14, speed: 12, size: 0.16, debris: false });
       scene.remove(m.mesh); missiles.splice(i, 1);
     }
   }
 }
 
+function updateHoles(dt) {
+  for (let i = holes.length - 1; i >= 0; i--) {
+    const h = holes[i];
+    h.life -= dt;
+    h.mesh.position.z = scrollZ - 48;
+    const k = 1 - h.life / h.max;
+    h.mesh.scale.setScalar(Math.min(1, k * 5) * (1 + Math.sin(time * 20) * 0.03));
+    const d1 = h.mesh.getObjectByName("disk"), d2 = h.mesh.getObjectByName("disk2");
+    if (d1) d1.rotation.z += dt * 3;
+    if (d2) d2.rotation.z -= dt * 5;
+    for (const e of enemies) {
+      if (e.dead) continue;
+      const d = e.mesh.position.distanceTo(h.mesh.position);
+      if (d < 40) e.mesh.position.lerp(h.mesh.position, 1 - Math.exp(-(1.4 + (40 - d) * 0.05) * dt));
+      if (d < 8) damageEnemy(e, 30 * dt, h.owner);
+    }
+    for (const c of coins) if (c.mesh.position.distanceTo(h.mesh.position) < 30) c.mesh.position.lerp(h.mesh.position, 1 - Math.exp(-2 * dt));
+    if (Math.random() < 0.8) {
+      const a = Math.random() * Math.PI * 2;
+      tmp.set(Math.cos(a) * 12, Math.sin(a) * 6, 0).add(h.mesh.position);
+      fx.spawn(tmp, pick([0xb04dff, 0xffd0a0, 0x6a2aff]), 0, 0.4, 0.3, tmp2.subVectors(h.mesh.position, tmp).multiplyScalar(2.5));
+    }
+    if (h.life <= 0) {
+      fx.explode(h.mesh.position, { color: 0xb04dff, count: 90, speed: 40, big: true, cam: camera });
+      for (const e of enemies) if (!e.dead && e.mesh.position.distanceTo(h.mesh.position) < 22) damageEnemy(e, 60, h.owner);
+      if (boss && !boss.dead && boss.mesh.position.distanceTo(h.mesh.position) < boss.radius + 22) damageEnemy(boss, 40, h.owner);
+      scene.remove(h.mesh);
+      holes.splice(i, 1);
+    }
+  }
+}
+
+/* ---------------- enemies ---------------- */
+function enemyFire(e, tp) {
+  const pos = e.mesh.position;
+  const muzzle = e.ground ? tmp3.copy(pos).add(tmp2.set(0, 0.4, 0)) : pos;
+  const aim = aimTarget(muzzle);
+  const sp = 38 + level * 3;
+  tmp.subVectors(aim, muzzle);
+  if (e.shot === "bomb") {
+    for (let i = 0; i < 4; i++) spawnBullet(pos.x + rand(-3, 3), pos.y - 0.6, pos.z + 1, rand(-4, 4), -9, 30, 1, 0xff8a3a, "enemy", 0.38);
+    bulletToward(muzzle, tmp, sp * 0.9, 0xffaa55);
+  } else if (e.shot === "burst") {
+    bulletToward(muzzle, tmp, sp, 0xffb055);
+    setTimeout(() => { if (!e.dead && state === "play") bulletToward(e.mesh.position, tmp2.subVectors(aimTarget(e.mesh.position), e.mesh.position), sp, 0xffb055); }, 140);
+    setTimeout(() => { if (!e.dead && state === "play") bulletToward(e.mesh.position, tmp2.subVectors(aimTarget(e.mesh.position), e.mesh.position), sp, 0xffb055); }, 280);
+  } else if (e.shot === "twin") {
+    for (const dx of [-0.6, 0.6]) bulletToward(tmp3.copy(muzzle).add(tmp2.set(dx, 0, 0)), tmp.subVectors(aim, muzzle), sp * 0.95, 0xff7a3a);
+  } else if (e.shot === "ring") {
+    for (let i = 0; i < 6; i++) { const a = (i / 6) * Math.PI * 2 + e.t; bulletToward(muzzle, tmp.set(Math.cos(a) * 0.35, Math.sin(a) * 0.25, 1), sp * 0.8, 0xd08aff); }
+  } else {
+    bulletToward(muzzle, tmp, sp, 0xff6644);
+    if (e.shot === "fan") fanShot(muzzle, 3, 0.18, 36);
+  }
+}
+
 function updateEnemies(dt) {
-  const p = playerMesh.position;
   const S = forward;
+  const act = state === "play" ? activePilots() : [];
+  const gz = world.group.position.z;
   for (let i = enemies.length - 1; i >= 0; i--) {
     const e = enemies[i];
     if (e.dead) { enemies.splice(i, 1); continue; }
-    e.t += dt;
+    let edt = dt;
+    if (e.frozen > 0) {
+      e.frozen -= dt;
+      edt = dt * 0.12;
+      if (e.frozen <= 0 && e.ice) e.ice.visible = false;
+    }
+    const tp = nearestPilot(e.mesh.position)?.mesh.position || anchor;
+    e.t += edt;
+    const pos = e.mesh.position;
+    const ud = e.mesh.userData;
     if (e.ai === "sine") {
-      e.mesh.position.x += Math.cos(e.t * 2 + e.phase) * e.amp * dt;
-      e.mesh.position.z += e.vel.z * dt;
+      pos.x += Math.cos(e.t * 2 + e.phase) * e.amp * edt;
+      pos.z += e.vel.z * edt;
     } else if (e.ai === "hold") {
-      e.mesh.position.z += (-S + 6) * dt;
-      e.mesh.position.x += Math.sin(e.t * 1.2 + e.phase) * 3 * dt;
-      e.hold -= dt;
+      pos.z += (-S + 6) * (e.frozen > 0 ? 0 : dt);
+      pos.x += Math.sin(e.t * 1.2 + e.phase) * 3 * edt;
+      e.hold -= edt;
       if (e.hold < 0) e.ai = "straight";
+    } else if (e.ai === "hover") {
+      // 武装直升机：冲到玩家前方 ~46 处悬停扫射，随后爬升离场
+      const want = scrollZ - 46;
+      if (pos.z < want - 2) pos.z += e.vel.z * edt;
+      else { pos.z += -S * (e.frozen > 0 ? 0 : dt); pos.z = lerp(pos.z, want, 1 - Math.exp(-1.5 * edt)); }
+      pos.x = lerp(pos.x, clamp(tp.x + Math.sin(e.t * 0.9 + e.phase) * 9, -15, 15), 1 - Math.exp(-0.8 * edt));
+      pos.y = lerp(pos.y, clamp(tp.y + 3 + Math.sin(e.t * 0.7 + e.phase) * 2, 1, 12), 1 - Math.exp(-0.8 * edt));
+      e.hold -= edt;
+      if (e.hold < 0) { e.ai = "straight"; e.vel.set(Math.sign(pos.x || 1) * 10, 8, 24); }
     } else if (e.ai === "dive") {
-      tmp.subVectors(p, e.mesh.position).normalize().multiplyScalar(46);
-      e.vel.lerp(tmp, 1 - Math.exp(-1.5 * dt));
-      e.mesh.position.addScaledVector(e.vel, dt);
+      tmp.subVectors(tp, pos).normalize().multiplyScalar(46);
+      e.vel.lerp(tmp, 1 - Math.exp(-1.5 * edt));
+      pos.addScaledVector(e.vel, edt);
     } else if (e.ai === "aim") {
-      tmp.subVectors(p, e.mesh.position).normalize();
-      e.vel.x = THREE.MathUtils.lerp(e.vel.x, tmp.x * 22, dt);
-      e.vel.y = THREE.MathUtils.lerp(e.vel.y, tmp.y * 16, dt);
-      e.mesh.position.addScaledVector(e.vel, dt);
+      tmp.subVectors(tp, pos).normalize();
+      e.vel.x = lerp(e.vel.x, tmp.x * 22, edt);
+      e.vel.y = lerp(e.vel.y, tmp.y * 16, edt);
+      pos.addScaledVector(e.vel, edt);
+    } else if (e.ai === "weave") {
+      pos.x += Math.cos(e.t * 2.4 + e.phase) * e.amp * edt;
+      pos.y += Math.sin(e.t * 1.7 + e.phase) * 3 * edt;
+      pos.z += e.vel.z * edt;
+    } else if (e.ai === "glide") {
+      pos.x += Math.cos(e.t * 0.9 + e.phase) * e.amp * edt;
+      pos.y += Math.sin(e.t * 1.3 + e.phase) * 1.5 * edt;
+      pos.z += e.vel.z * edt;
+    } else if (e.ai === "ground") {
+      pos.z = e.localZ + gz;
     } else if (e.ai === "turret") {
-      e.mesh.position.z += 0;
-      e.mesh.lookAt(p);
+      if (!(e.frozen > 0)) e.mesh.lookAt(tp);
     } else {
-      e.mesh.position.addScaledVector(e.vel, dt);
+      pos.addScaledVector(e.vel, edt);
     }
-    if (e.type !== "turret") {
-      e.mesh.lookAt(e.mesh.position.x + e.vel.x, e.mesh.position.y + e.vel.y, e.mesh.position.z + Math.max(4, e.vel.z));
+    if (e.ground) {
+      if (ud.gun && !(e.frozen > 0)) ud.gun.lookAt(tp);
+    } else if (e.ai !== "turret" && !(e.frozen > 0)) {
+      const vx = e.ai === "weave" || e.ai === "glide" || e.ai === "sine" ? Math.cos(e.t * 2 + (e.phase || 0)) * (e.amp || 4) : e.vel.x;
+      e.mesh.lookAt(pos.x + vx * 0.6, pos.y + e.vel.y * 0.6, pos.z + Math.max(8, e.vel.z));
+      if (e.ai === "weave") e.mesh.rotateZ(Math.sin(e.t * 2.4 + e.phase) * 0.6);
+      else if (e.ai === "hover") e.mesh.rotateX(-0.12);
     }
-    e.mesh.position.x = clamp(e.mesh.position.x, -20, 20);
-    e.mesh.position.y = clamp(e.mesh.position.y, YMIN - 1, YMAX + 2);
+    // 旋翼 / 灯环 / 扇翼动画
+    if (ud.spin) for (const sp of ud.spin) sp.o.rotation[sp.ax] += sp.v * edt;
+    if (ud.flap) for (const f of ud.flap) f.o.rotation.z = f.s * Math.sin(e.t * (f.f || 4.5) + (e.phase || 0)) * (f.amp || 0.45);
+    if (!e.ground) {
+      pos.x = clamp(pos.x, -20, 20);
+      pos.y = clamp(pos.y, YMIN - 1, YMAX + 2);
+    }
 
-    if (e.fire && state === "play") {
+    if (e.fire && state === "play" && !(e.frozen > 0)) {
       e.fireCd -= dt;
-      if (e.fireCd <= 0 && e.mesh.position.distanceTo(p) < 160 && e.mesh.position.z < p.z - 8) {
-        tmp.subVectors(p, e.mesh.position);
-        bulletToward(e.mesh.position, tmp, 38 + level * 3, 0xff6644);
-        if (e.type === "gunship" || e.type === "saucer") fanShot(e.mesh.position, 3, 0.18, 36);
+      if (e.fireCd <= 0 && pos.distanceTo(tp) < 160 && pos.z < scrollZ - 8) {
+        enemyFire(e, tp);
         e.fireCd = e.fire * (0.85 + Math.random() * 0.3);
       }
     }
-    if (state === "play" && player.lives > 0 && e.mesh.position.distanceTo(p) < e.radius + 1.1) {
-      damageEnemy(e, 4);
-      hurtPlayer();
+    for (const p of act) {
+      if (e.dead) break;
+      if (pos.distanceTo(p.mesh.position) < e.radius + 1.1) {
+        if ((p.timers.star || 0) > 0) { damageEnemy(e, 80, p); continue; }
+        damageEnemy(e, 4, p);
+        hurtPilot(p);
+      }
     }
-    if (e.mesh.position.z > p.z + 25 || e.mesh.position.distanceTo(p) > 500) {
+    if (pos.z > scrollZ + 25 || pos.distanceTo(anchor) > 500) {
       scene.remove(e.mesh); enemies.splice(i, 1);
     }
   }
 }
 
 function updateLoot(dt) {
-  const p = playerMesh.position;
-  const mag = player.magnet > 0;
-  const magR = mag ? 28 : 2.2;
+  const act = activePilots();
+  if (!act.length) return;
   for (let i = coins.length - 1; i >= 0; i--) {
     const c = coins[i];
     c.life -= dt;
@@ -1174,14 +2053,20 @@ function updateLoot(dt) {
     c.vel.y -= 4 * dt;
     c.mesh.position.addScaledVector(c.vel, dt);
     c.vel.multiplyScalar(0.96);
-    const d = c.mesh.position.distanceTo(p);
-    if (d < magR) {
-      tmp.subVectors(p, c.mesh.position).normalize().multiplyScalar(mag ? 50 : 18);
+    let near = null, nd = 1e9;
+    for (const p of act) {
+      const d = c.mesh.position.distanceTo(p.mesh.position);
+      const mag = (p.timers.magnet || 0) > 0;
+      const eff = mag ? d * 0.3 : d;
+      if (eff < nd) { nd = eff; near = { p, d, mag }; }
+    }
+    if (near && near.d < (near.mag ? 30 : 2.4)) {
+      tmp.subVectors(near.p.mesh.position, c.mesh.position).normalize().multiplyScalar(near.mag ? 55 : 18);
       c.mesh.position.addScaledVector(tmp, dt);
     }
-    if (d < 1.6) {
-      player.coins += 1;
-      addScore(10);
+    if (near && near.d < 1.7) {
+      team.coins += 1;
+      addScore(near.p, 10);
       SFX.coin();
       scene.remove(c.mesh); coins.splice(i, 1);
     } else if (c.life <= 0) { scene.remove(c.mesh); coins.splice(i, 1); }
@@ -1189,77 +2074,152 @@ function updateLoot(dt) {
   for (let i = pickups.length - 1; i >= 0; i--) {
     const u = pickups[i];
     u.life -= dt; u.t += dt;
-    u.mesh.rotation.y += dt * 2;
+    const core = u.mesh.getObjectByName("core");
+    if (core) { core.rotation.y += dt * 2.2; core.rotation.x = Math.sin(u.t * 1.3) * 0.4; }
+    const ring = u.mesh.getObjectByName("ring");
+    if (ring) ring.rotation.x = Math.PI / 2 + Math.sin(u.t * 2) * 0.5;
     u.mesh.position.y += Math.sin(u.t * 3) * 0.4 * dt;
     u.mesh.position.z += (-forward * 0.15) * dt;
-    if (u.mesh.position.distanceTo(p) < 2.2) {
-      grantPickup(u.type);
+    if (u.life < 3) u.mesh.visible = Math.sin(u.t * 18) > 0;
+    let taker = null;
+    for (const p of act) {
+      const d = u.mesh.position.distanceTo(p.mesh.position);
+      if ((p.timers.magnet || 0) > 0 && d < 22) u.mesh.position.lerp(p.mesh.position, 1 - Math.exp(-2.5 * dt));
+      if (d < 2.3) { taker = p; break; }
+    }
+    if (taker) {
+      grantPickup(taker, u.type);
+      fx.explode(u.mesh.position, { color: PICKUP_STYLE[u.type]?.color || 0xffffff, count: 16, speed: 10, size: 0.15, debris: false });
       scene.remove(u.mesh); pickups.splice(i, 1);
     } else if (u.life <= 0) { scene.remove(u.mesh); pickups.splice(i, 1); }
   }
 }
 
 function updateProgress(dt) {
-  if (state !== "play") return;
-  if (boss) return;
+  if (state !== "play" || boss) return;
   distance += forward * dt;
   while (waveIndex < waveList.length && distance >= waveList[waveIndex].at) {
     launchWave(waveList[waveIndex]);
     waveIndex++;
   }
-  const len = LEVELS[level - 1].length;
-  if (distance >= len && !boss) spawnBoss();
+  if (distance >= LEVELS[level - 1].length && !boss) spawnBoss();
 }
 
 function updateMenu(dt) {
-  playerMesh.position.z -= 28 * dt;
-  playerMesh.position.x = Math.sin(time * 0.25) * 8;
-  playerMesh.position.y = 2.2 + Math.sin(time * 0.4) * 1.2;
-  playerMesh.rotation.z = -playerMesh.position.x * 0.04;
-  playerMesh.rotation.x = 0.08;
+  scrollZ -= 28 * dt;
+  const list = pilots.filter((p) => p.enabled);
+  for (const p of list) {
+    const off = FORMATION[p.id]() * 0.9;
+    const k = p.human ? 0 : 1;
+    p.mesh.position.set(Math.sin(time * 0.25) * 7 + off, 2.2 + Math.sin(time * 0.4 + off * 0.2) * 1.2 - k * 0.6, scrollZ + (p.human ? 0 : 3.5) + Math.abs(off) * 0.25);
+    p.mesh.rotation.z = -Math.cos(time * 0.25) * 0.25;
+    p.mesh.rotation.x = 0.08;
+    p.mesh.visible = true;
+  }
+}
+
+function updateAnchor() {
+  const hs = aliveHumans();
+  const list = hs.length ? hs : activePilots();
+  if (!list.length) { anchor.z = scrollZ; return; }
+  let x = 0, y = 0;
+  for (const p of list) { x += p.mesh.position.x; y += p.mesh.position.y; }
+  anchor.set(x / list.length, y / list.length, scrollZ);
 }
 
 function updateCamera(dt) {
-  const p = playerMesh.position;
-  const back = state === "menu" ? 22 : 18;
+  const p = anchor;
+  const back = state === "menu" ? 22 : 18 + (mode.players === 2 ? 1.5 : 0);
   const up = state === "menu" ? 11 : 7.5;
-  camPos.set(p.x * 0.42, p.y * 0.35 + up, p.z + back);
-  camLook.set(p.x * 0.22, p.y * 0.25 + 2.2, p.z - 36);
-  camera.position.lerp(camPos, 1 - Math.exp(-5 * dt));
-  if (state === "menu") {
-    camera.position.copy(camPos);
-  }
-  tmp.copy(camLook);
-  camera.lookAt(tmp);
+  const px = state === "menu" ? P.p1.mesh.position.x : p.x;
+  const py = state === "menu" ? P.p1.mesh.position.y : p.y;
+  camPos.set(px * 0.36, py * 0.3 + up, scrollZ + back);
+  camLook.set(px * 0.2, py * 0.22 + 2.2, scrollZ - 36);
+  // 平滑跟随：基准位置独立于震动偏移，避免抖动累积
+  camBase.lerp(camPos, 1 - Math.exp(-4 * dt));
+  if (state === "menu" || camBase.distanceTo(camPos) > 60) camBase.copy(camPos);
+  camLookS.lerp(camLook, 1 - Math.exp(-5 * dt));
+  if (state === "menu" || camLookS.distanceTo(camLook) > 60) camLookS.copy(camLook);
+  camera.position.copy(camBase);
+  camera.lookAt(camLookS);
   fx.cameraOffset(camera);
 }
 
+/* ---------------- 电影级后期参数（太阳屏幕坐标 / 热浪） ---------------- */
+const _sun = new THREE.Vector3();
+const _fwd = new THREE.Vector3();
+function updatePost(dt) {
+  if (!cinePass) return;
+  const u = cinePass.uniforms;
+  u.uTime.value += dt;
+  let vis = 0;
+  if (world.hasSun && world.skyMat) {
+    const dir = world.skyMat.uniforms.uSunDir.value;
+    camera.getWorldDirection(_fwd);
+    if (_fwd.dot(dir) > 0.05) {
+      _sun.copy(camera.position).addScaledVector(dir, 800).project(camera);
+      const sx = _sun.x * 0.5 + 0.5, sy = _sun.y * 0.5 + 0.5;
+      const edge = Math.min(sx + 0.25, 1.25 - sx, sy + 0.25, 1.25 - sy);
+      vis = clamp(edge * 3, 0, 1) * [0, 1, 0.85, 0.55, 0.75, 0][level];
+      u.uSun.value.set(sx, sy, vis);
+      u.uSunColor.value.copy(world.skyMat.uniforms.uSunColor.value);
+    }
+  }
+  u.uSun.value.z = vis;
+  let n = 0;
+  if (state !== "menu" || true) {
+    for (const p of pilots) {
+      if (!p.enabled || !p.mesh.visible || n >= 8) continue;
+      for (const ex of (p.model?.userData.exhaust || [])) {
+        if (n >= 8) break;
+        tmp.set(ex[0], ex[1], ex[2] + 1.2);
+        p.model.localToWorld(tmp);
+        tmp.project(camera);
+        const d = camera.position.distanceTo(p.mesh.position);
+        u.uHaze.value[n].set(tmp.x * 0.5 + 0.5, tmp.y * 0.5 + 0.5, clamp(0.36 / d, 0.008, 0.025), quality === "ultra" ? 0.5 : 0.35);
+        n++;
+      }
+    }
+  }
+  u.uHazeCount.value = n;
+}
+
+/* ---------------- main tick ---------------- */
+let hudT = 0;
 function tick(dt) {
   time += dt;
-  const playing = state === "play" || state === "intro";
-  const wdt = (state === "play" && player.slow > 0) ? dt * 0.34 : dt;
-
-  if (player.invuln > 0) player.invuln -= dt;
-  if (player.magnet > 0) player.magnet = Math.max(0, player.magnet - dt);
-  if (player.slow > 0) player.slow = Math.max(0, player.slow - dt);
-
-  if (state === "menu") updateMenu(dt);
-  else if (state === "intro") {
-    introT -= dt;
-    playerMesh.position.z -= forward * dt;
-    steer(dt);
-    if (introT <= 0) {
-      $("levelIntro").classList.add("hidden");
-      state = "play";
+  pollPads();
+  const wdt = (state === "play" && slowT > 0) ? dt * 0.34 : dt;
+  if (state === "play") {
+    if (slowT > 0) slowT = Math.max(0, slowT - dt);
+    for (const p of pilots) {
+      if (!p.enabled) continue;
+      if (p.invuln > 0) p.invuln -= dt;
+      for (const k in p.timers) if (p.timers[k] > 0) p.timers[k] = Math.max(0, p.timers[k] - dt);
+      if (p.state === "ko") { p.respawnT -= dt; if (p.respawnT <= 0) respawnAI(p); }
     }
-  } else if (state === "play") {
-    playerMesh.position.z -= forward * wdt;
-    steer(dt);
-    updateWeapons(dt, wdt);
-    updateProgress(wdt);
-  } else if (state === "pause" || state === "shop" || state === "gameover") {
-    // frozen world; still allow camera if needed
   }
+
+  if (state === "menu") {
+    updateMenu(dt);
+    anchor.set(P.p1.mesh.position.x, P.p1.mesh.position.y, scrollZ);
+  } else if (state === "intro" || state === "play") {
+    scrollZ -= forward * (state === "play" ? wdt : dt);
+    if (state === "intro") {
+      introT -= dt;
+      if (introT <= 0) { $("levelIntro").classList.add("hidden"); state = "play"; }
+    }
+    for (const p of pilots) {
+      if (!p.enabled || p.state !== "alive") continue;
+      if (p.human) steerHuman(p, dt); else steerAI(p, dt);
+    }
+    updateAnchor();
+    if (state === "play") {
+      for (const p of pilots) if (p.enabled) updateWeapons(p, dt, wdt);
+      updateProgress(wdt);
+    }
+  }
+  for (const p of pilots) if (p.enabled) animatePilot(p, dt);
 
   if (state === "play" || state === "intro" || state === "menu") {
     updateBullets(state === "play" ? wdt : dt);
@@ -1267,32 +2227,57 @@ function tick(dt) {
       updateEnemies(wdt);
       updateBoss(wdt);
       updateLoot(dt);
+      updateHoles(wdt);
     }
-    world.update(wdt, playerMesh.position.z, playerMesh.position.x, camera);
+    world.update(wdt, scrollZ, anchor.x, camera);
     fx.update(dt);
   }
-  if (state === "play" && time % 0.25 < dt) updateHud();
+  hudT -= dt;
+  if (state === "play" && hudT <= 0) { updateHud(); hudT = 0.12; }
   updateCamera(dt);
+  updatePost(dt);
 }
 
 let last = performance.now();
-let raf = 0;
+let frames = 0, fpsT = 0, fps = 60, dtS = 1 / 60;
 function loop(now) {
-  raf = requestAnimationFrame(loop);
+  requestAnimationFrame(loop);
   let dt = (now - last) / 1000;
   last = now;
   if (dt > 0.05) dt = 0.05;
   if (dt < 0) dt = 0;
+  // 帧间隔平滑：消除 rAF 抖动造成的卡顿感（大幅变化时立即跟随）
+  if (Math.abs(dt - dtS) > 0.02) dtS = dt; else dtS += (dt - dtS) * 0.25;
+  dt = dtS;
+  frames++; fpsT += dt;
+  if (fpsT > 1) { fps = frames / fpsT; frames = 0; fpsT = 0; }
   try {
     tick(dt);
     if (composer && quality !== "low") composer.render();
     else renderer.render(scene, camera);
+    updateHangar(dt);
   } catch (err) {
     console.error(err);
   }
 }
 
 /* ---------------- ui bindings ---------------- */
+function syncModeUi() {
+  document.querySelectorAll("#modeSeg button").forEach((b) => b.classList.toggle("on", +b.dataset.m === mode.players));
+  document.querySelectorAll("#aiSeg button").forEach((b) => b.classList.toggle("on", +b.dataset.ai === mode.ai));
+  const names = [];
+  names.push(mode.players === 2 ? "双人合作" : "单人作战");
+  if (mode.ai) names.push(`AI 队友 ×${mode.ai}（${["", "青鸾", "青鸾 · 紫电"][mode.ai]}）`);
+  $("modeHint").textContent = names.join(" · ");
+  const cn = (id) => AIRCRAFT_BY_ID[craftIdOf(id)].name;
+  const parts = [`P1 ${cn("p1")}`];
+  if (mode.players === 2) parts.push(`P2 ${cn("p2")}`);
+  if (mode.ai >= 1) parts.push(`青鸾 ${cn("ai1")}`);
+  if (mode.ai >= 2) parts.push(`紫电 ${cn("ai2")}`);
+  if ($("craftHint")) $("craftHint").textContent = "出战机体：" + parts.join(" · ");
+  $("help1").style.display = mode.players === 2 ? "none" : "";
+  $("help2").style.display = mode.players === 2 ? "" : "none";
+}
 $("btnStart").addEventListener("click", startGame);
 $("btnResume").addEventListener("click", () => { SFX.ui(); togglePause(); });
 $("btnToMenu").addEventListener("click", () => { SFX.ui(); backToMenu(); });
@@ -1300,70 +2285,196 @@ $("btnAgain").addEventListener("click", startGame);
 $("btnOverMenu").addEventListener("click", () => { SFX.ui(); backToMenu(); });
 $("btnNextLevel").addEventListener("click", () => { SFX.ui(); proceedNextLevel(); });
 $("btnPause").addEventListener("click", () => togglePause());
-$("btnBomb").addEventListener("click", (e) => { e.stopPropagation(); useBomb(); });
+$("btnBomb").addEventListener("click", (e) => { e.stopPropagation(); useBomb(P.p1); });
+$("btnUlt").addEventListener("click", (e) => { e.stopPropagation(); useUlt(P.p1); });
 $("qualitySeg").addEventListener("click", (e) => {
   const b = e.target.closest("button");
   if (!b) return;
   SFX.ui();
   applyQuality(b.dataset.q);
 });
+$("modeSeg").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  SFX.ui(); mode.players = +b.dataset.m; saveMode(); syncModeUi(); configurePilots(); placePilots(scrollZ);
+});
+$("aiSeg").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  SFX.ui(); mode.ai = +b.dataset.ai; saveMode(); syncModeUi(); configurePilots(); placePilots(scrollZ);
+});
 
-/* ---------------- boot ---------------- */
-function showcase(lv) {
-  $("menu").classList.add("hidden");
-  $("gameover").classList.add("hidden");
-  $("pause").classList.add("hidden");
-  $("shop").classList.add("hidden");
-  if (state === "menu" || state === "gameover") {
-    player.lives = 3; player.bombs = 3; player.score = 800 * lv; player.coins = 40;
-    player.spread = 1; player.laser = lv > 2 ? 1 : 0; player.missile = lv > 3 ? 1 : 0;
-    player.wingmen = lv > 1 ? 1 : 0; player.shield = 2;
+/* ---------------- 机库（战机选择 + 3D 旋转预览） ---------------- */
+const hangar = { open: false, who: "p1", sel: "falcon", r: null, scene: null, cam: null, model: null, env: null, thumbs: {}, rot: 0 };
+function hangarInit() {
+  if (hangar.r) return true;
+  try {
+    const canvas = $("hangarCanvas");
+    const r = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true });
+    r.outputColorSpace = THREE.SRGBColorSpace;
+    r.toneMapping = THREE.ACESFilmicToneMapping;
+    r.toneMappingExposure = 1.18;
+    r.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    const sc = new THREE.Scene();
+    const pm = new THREE.PMREMGenerator(r);
+    hangar.env = pm.fromScene(new RoomEnvironment(), 0.04).texture;
+    pm.dispose();
+    sc.add(new THREE.HemisphereLight(0xcfe8ff, 0x1a1420, 0.9));
+    const key = new THREE.DirectionalLight(0xfff0dc, 2.4); key.position.set(4, 6, 5); sc.add(key);
+    const rim = new THREE.DirectionalLight(0x5ce1ff, 1.4); rim.position.set(-5, 2, -6); sc.add(rim);
+    const pad = new THREE.Mesh(new THREE.CylinderGeometry(3.3, 3.45, 0.12, 64), new THREE.MeshStandardMaterial({ color: 0x0c1626, metalness: 0.8, roughness: 0.35, envMap: hangar.env }));
+    pad.position.y = -1.3; sc.add(pad);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(3.36, 0.03, 6, 96), new THREE.MeshBasicMaterial({ color: 0x5ce1ff, transparent: true, opacity: 0.6 }));
+    ring.rotation.x = Math.PI / 2; ring.position.y = -1.22; sc.add(ring);
+    const cam = new THREE.PerspectiveCamera(32, 1.6, 0.1, 100);
+    cam.position.set(0, 3.2, 8.6); cam.lookAt(0, -0.35, 0);
+    Object.assign(hangar, { r, scene: sc, cam });
+    return true;
+  } catch (err) { console.warn("hangar preview disabled", err); return false; }
+}
+function hangarModel(id, who) {
+  const m = compactModel(buildAircraft(id, who, { lights: false }));
+  m.traverse((o) => { if (o.isMesh && o.material && (o.material.isMeshStandardMaterial)) { o.material.envMap = hangar.env; o.material.envMapIntensity = 0.8; } });
+  m.scale.multiplyScalar(1.15);
+  return m;
+}
+function hangarSize() {
+  const c = $("hangarCanvas"); const w = c.clientWidth || 520, h = c.clientHeight || 300;
+  hangar.r.setSize(w, h, false); hangar.cam.aspect = w / h; hangar.cam.updateProjectionMatrix();
+}
+function makeThumbs() {
+  if (hangar.thumbs[hangar.who + ":done"]) return;
+  hangar.r.setSize(240, 180, false); hangar.cam.aspect = 240 / 180; hangar.cam.updateProjectionMatrix();
+  for (const a of AIRCRAFT) {
+    const m = hangarModel(a.id, hangar.who);
+    m.rotation.y = 2.4;
+    hangar.scene.add(m);
+    hangar.r.render(hangar.scene, hangar.cam);
+    hangar.thumbs[hangar.who + a.id] = hangar.r.domElement.toDataURL("image/jpeg", 0.85);
+    hangar.scene.remove(m);
   }
-  playerMesh.visible = true;
+  hangar.thumbs[hangar.who + ":done"] = true;
+}
+const statPct = { speed: (v) => (v - 0.75) / 0.5, power: (v) => (v - 0.8) / 0.5, armor: (v) => (v + 0.6) / 2.6, rate: (v) => (v - 0.85) / 0.35 };
+function renderHangarUi() {
+  const a = AIRCRAFT_BY_ID[hangar.sel];
+  $("hvName").innerHTML = `${a.name}<small>${a.en}</small>`;
+  $("hiRole").textContent = `${hangar.who.toUpperCase()} · ${a.role}`;
+  $("hiDesc").textContent = a.desc;
+  const rows = [["机动", "speed", a.speed.toFixed(2)], ["火力", "power", a.power.toFixed(2)], ["装甲", "armor", `${a.armor} 层`], ["射速", "rate", a.rate.toFixed(2)]];
+  $("hiStats").innerHTML = rows.map(([n, k, v]) => `<div class="stat-row"><span>${n}</span><div class="bar"><i style="width:${Math.round(clamp(statPct[k](a[k]), 0.08, 1) * 100)}%"></i></div><b>${v}</b></div>`).join("");
+  const other = hangar.who === "p1" ? craft.p2 : craft.p1;
+  $("craftGrid").innerHTML = AIRCRAFT.map((c) => `<button type="button" class="craft-card${c.id === hangar.sel ? " on" : ""}" data-id="${c.id}"><img alt="${c.name}" src="${hangar.thumbs[hangar.who + c.id] || ""}"/><b>${c.name}</b><span>${c.role}</span><div class="tag">${mode.players === 2 && c.id === other ? (hangar.who === "p1" ? "P2 已选" : "P1 已选") : ""}</div></button>`).join("");
+  document.querySelectorAll("#hangarWho button").forEach((b) => { b.classList.toggle("on", b.dataset.who === hangar.who); b.style.display = b.dataset.who === "p2" && mode.players !== 2 ? "none" : ""; });
+  if (hangar.model) hangar.scene.remove(hangar.model);
+  hangar.model = hangarModel(hangar.sel, hangar.who);
+  hangar.model.rotation.y = hangar.rot;
+  hangar.scene.add(hangar.model);
+  hangarSize();
+}
+function openHangar(who = "p1") {
+  $("hangar").classList.remove("hidden");
+  $("menu").classList.add("hidden");
+  hangar.open = true;
+  hangar.who = who === "p2" && mode.players === 2 ? "p2" : "p1";
+  hangar.sel = craft[hangar.who];
+  if (!hangarInit()) { $("hvName").textContent = AIRCRAFT_BY_ID[hangar.sel].name; }
+  else { makeThumbs(); renderHangarUi(); }
+}
+function closeHangar() {
+  hangar.open = false;
+  $("hangar").classList.add("hidden");
+  $("menu").classList.remove("hidden");
+  configurePilots();
+  placePilots(scrollZ);
+  syncModeUi();
+}
+function updateHangar(dt) {
+  if (!hangar.open || !hangar.r || !hangar.model) return;
+  hangar.rot += dt * 0.5;
+  hangar.model.rotation.y = hangar.rot;
+  hangar.model.position.y = Math.sin(time * 1.2) * 0.12;
+  hangar.model.rotation.z = Math.sin(time * 0.8) * 0.06;
+  hangar.r.render(hangar.scene, hangar.cam);
+}
+$("btnHangar").addEventListener("click", () => { SFX.ui(); openHangar("p1"); });
+$("btnHangarOk").addEventListener("click", () => { SFX.ui(); closeHangar(); });
+$("hangarWho").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  SFX.ui(); hangar.who = b.dataset.who; hangar.sel = craft[hangar.who]; makeThumbs(); renderHangarUi();
+});
+$("craftGrid").addEventListener("click", (e) => {
+  const b = e.target.closest(".craft-card"); if (!b) return;
+  SFX.ui(); hangar.sel = b.dataset.id; craft[hangar.who] = hangar.sel; saveCraft(); renderHangarUi();
+});
+$("shakeSeg").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; SFX.ui(); settings.shake = b.dataset.v; saveSettings(); applySettings(); });
+$("flashSeg").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; SFX.ui(); settings.flash = b.dataset.v; saveSettings(); applySettings(); });
+
+/* ---------------- showcase (截图 / 演示) ---------------- */
+function showcase(lv, opt = {}) {
+  for (const id of ["menu", "gameover", "pause", "shop", "levelIntro"]) $(id).classList.add("hidden");
+  if (opt.players) mode.players = opt.players;
+  if (opt.ai != null) mode.ai = opt.ai;
+  if (opt.craft) { Object.assign(craft, opt.craft); }
+  configurePilots();
+  document.body.classList.toggle("coop", mode.players === 2);
+  if (state === "menu" || state === "gameover" || opt.reset) {
+    resetRun();
+    team.score = 1800 * lv; team.coins = 60;
+    for (const p of pilots) {
+      p.spread = 1; p.laser = lv > 2 ? 1 : 0; p.missile = lv > 3 ? 1 : 0; p.wingCount = lv > 1 && p.human ? 1 : 0;
+      p.shield = 0; p.power = Math.min(5, 1 + lv); p.ult = 70; p.score = 500 * lv;
+    }
+  }
   beginLevel(lv, { z: 0 });
   $("hud").classList.add("show");
-  $("levelIntro").classList.add("hidden");
   state = "play";
-  player.invuln = 0;
-  playerMesh.visible = true;
+  for (const p of pilots) { p.invuln = 0; }
   distance = LEVELS[lv - 1].length * 0.55;
-  // spawn a flavour pack so screenshots look alive
   const pal = wavesOf(lv)[0]?.pal;
-  const z = playerMesh.position.z;
+  const z = scrollZ;
   if (lv === 1) {
     launchWave({ form: "v", type: "scout", n: 5, pal });
-    launchWave({ form: "pair", type: "fighter", n: 2, pal });
-    spawnEnemy("gunship", 6, 6, z - 70, { pal, ai: "hold", hold: 8, vz: 6 });
+    launchWave({ form: "heli", type: "heli", n: 2, pal });
+    spawnEnemy("bomber", 6, 8, z - 70, { pal, ai: "hold", hold: 8, vz: 6 });
+    spawnEnemy("interceptor", -8, 7, z - 90, { pal, ai: "straight", vz: 20 });
   } else if (lv === 2) {
-    launchWave({ form: "sine", type: "drone", n: 8, pal });
+    launchWave({ form: "ships", type: "ship", n: 2, pal });
     launchWave({ form: "line", type: "fighter", n: 3, pal });
+    launchWave({ form: "heli", type: "heli", n: 1, pal });
   } else if (lv === 3) {
-    launchWave({ form: "dive", type: "scout", n: 6, pal });
-    spawnEnemy("gunship", -5, 5, z - 60, { pal, ai: "hold", hold: 8, vz: 4 });
+    launchWave({ form: "lavat", type: "lavaturret", n: 3, pal });
+    launchWave({ form: "glide", type: "wyrm", n: 5, pal });
+    spawnEnemy("gunship", -5, 7, z - 60, { pal, ai: "hold", hold: 8, vz: 4 });
   } else if (lv === 4) {
-    launchWave({ form: "line", type: "saucer", n: 5, pal });
-    launchWave({ form: "swarm", type: "drone", n: 8, pal });
+    launchWave({ form: "weave", type: "starbat", n: 6, pal });
+    launchWave({ form: "line", type: "saucer", n: 4, pal });
   } else {
     launchWave({ form: "turret", type: "turret", n: 4, pal });
-    launchWave({ form: "v", type: "saucer", n: 5, pal });
+    launchWave({ form: "glide", type: "voidray", n: 4, pal });
     spawnBoss();
   }
-  if (lv === 1 || lv === 3) {
-    /* mid-level flavour already spawned */
+  if (opt.powers) {
+    for (const [id, list] of Object.entries(opt.powers)) for (const t of list) if (P[id]?.enabled) grantPickup(P[id], t);
+  }
+  if (opt.pickups) {
+    opt.pickups.forEach((t, i) => {
+      const n = opt.pickups.length;
+      const u = spawnPickup(t, new THREE.Vector3((i - (n - 1) / 2) * 3.3, 6.5 + (i % 2) * 2.2, scrollZ - 16 - (i % 3) * 3)); u.aiWant = false;
+    });
   }
   updateHud();
 }
 
 function boot() {
+  applySettings();
+  configurePilots();
   applyQuality(quality);
-  resize();
-  rebuildComposer();
   world.build(1, quality);
-  placePlayer(0);
+  placePilots(0);
+  syncModeUi();
   $("bestVal").textContent = best.toLocaleString();
   updateHud();
   last = performance.now();
-  raf = requestAnimationFrame(loop);
+  requestAnimationFrame(loop);
 }
 
 boot();
@@ -1373,11 +2484,31 @@ window.__FEIJI = {
   setLevel: (n) => showcase(clamp(n | 0, 1, 5)),
   showcase,
   setQuality: applyQuality,
+  setMode: (players, ai) => { mode.players = players; mode.ai = ai; saveMode(); syncModeUi(); configurePilots(); },
   get state() { return state; },
   get level() { return level; },
-  get score() { return player.score; },
-  get player() { return player; },
+  get introT() { return introT; },
+  get time() { return time; },
+  get score() { return team.score; },
+  get fps() { return fps; },
+  get quality() { return quality; },
+  get pilots() { return pilots; },
+  get enemies() { return enemies; },
+  get pickups() { return pickups; },
+  grant: (id, t) => grantPickup(P[id], t),
+  spawnPickup: (t, x = 0, y = 4, dz = -20) => spawnPickup(t, new THREE.Vector3(x, y, scrollZ + dz)),
+  useUlt: (id = "p1") => useUlt(P[id]),
+  useBomb: (id = "p1") => useBomb(P[id]),
+  pause: () => { if (state === "play") togglePause(); },
   spawnBoss,
-  useBomb,
+  pickupTypes: PICKUP_TYPES,
+  enemyTypes: ENEMY_TYPES,
+  aircraft: AIRCRAFT.map((a) => a.id),
+  spawnEnemy: (t, x = 0, y = 5, dz = -60, ai = "hold") => spawnEnemy(t, x, y, scrollZ + dz, { ai, hold: 30, vz: 4 }),
+  setCraft: (who, id) => { craft[who] = id; saveCraft(); configurePilots(); syncModeUi(); },
+  openHangar, closeHangar,
+  settings, setSetting: (k, v) => { settings[k] = v; saveSettings(); applySettings(); },
+  get hangarOpen() { return hangar.open; },
+  scene, camera, world, fx,
   ready: true
 };

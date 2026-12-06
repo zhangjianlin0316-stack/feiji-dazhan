@@ -92,6 +92,14 @@ export const SFX = {
   ui() { this.tone({ freq: 660, dur: 0.05, type: "sine", vol: 0.08 }); },
   shop() { this.tone({ freq: 300, dur: 0.12, type: "triangle", vol: 0.1, slide: 600 }); },
   slowmo() { this.tone({ freq: 200, dur: 0.4, type: "sine", vol: 0.1, slide: 80 }); },
+  plasma() { this.tone({ freq: 160, dur: 0.22, type: "sawtooth", vol: 0.07, slide: 520, q: 1800 }); },
+  zap() { this.noise({ dur: 0.12, vol: 0.09, freq: 4200 }); this.tone({ freq: 1400, dur: 0.08, type: "square", vol: 0.05, slide: 300 }); },
+  blackhole() { this.tone({ freq: 50, dur: 1.4, type: "sawtooth", vol: 0.16, slide: 30, q: 260 }); this.tone({ freq: 900, dur: 1.2, type: "sine", vol: 0.05, slide: 60 }); },
+  ult() { this.noise({ dur: 1.2, vol: 0.22, freq: 1200 }); this.tone({ freq: 90, dur: 1.4, type: "sawtooth", vol: 0.18, slide: 220, q: 900 }); },
+  star() { [784, 988, 1175, 1568].forEach((f, i) => this.tone({ freq: f, dur: 0.12, type: "square", vol: 0.06, delay: i * 0.06 })); },
+  revive() { [440, 554, 659, 880].forEach((f, i) => this.tone({ freq: f, dur: 0.2, type: "triangle", vol: 0.1, delay: i * 0.08 })); },
+  flame() { this.noise({ dur: 0.16, vol: 0.05, freq: 700 }); },
+  reflect() { this.tone({ freq: 1200, dur: 0.06, type: "sine", vol: 0.06, slide: 2200 }); },
   win() {
     [523, 659, 784, 1046].forEach((f, i) => this.tone({ freq: f, dur: 0.25, type: "sine", vol: 0.1, delay: i * 0.12 }));
   }
