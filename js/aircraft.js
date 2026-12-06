@@ -55,15 +55,118 @@ export const glowM = (c, o = 0.6) => new THREE.MeshBasicMaterial({ color: c, tra
 
 /* ---------------- 涂装方案 ---------------- */
 export const LIVERIES = {
-  p1: { body: 0xe4e8ee, accent: 0xd4a017, stripe: 0xc4192e, dark: 0x1a1e26, glass: 0x2a7cff, flame: 0x4ef0ff, glow: 0x5ce1ff },
-  p2: { body: 0x2a3a54, accent: 0x5ce1ff, stripe: 0xff8a1e, dark: 0x0c1018, glass: 0xff9a3a, flame: 0xff9a3a, glow: 0xffa24a },
-  ai1: { body: 0x9fd8cc, accent: 0x1fb89a, stripe: 0x0d6b5e, dark: 0x16201e, glass: 0x22ffd0, flame: 0x5dffb2, glow: 0x5dffb2 },
-  ai2: { body: 0xd9c2f0, accent: 0xb06bff, stripe: 0x5a2a9a, dark: 0x1c1626, glass: 0xd38bff, flame: 0xd38bff, glow: 0xd38bff }
+  p1: { camo: 0x7d8896, body: 0xb4bcc8, accent: 0xd4a017, stripe: 0xc4192e, dark: 0x1a1e26, glass: 0x2a7cff, flame: 0x4ef0ff, glow: 0x5ce1ff },
+  p2: { camo: 0x1c2638, body: 0x2a3a54, accent: 0x5ce1ff, stripe: 0xff8a1e, dark: 0x0c1018, glass: 0xff9a3a, flame: 0xff9a3a, glow: 0xffa24a },
+  ai1: { camo: 0x4f7c74, body: 0x86b2a8, accent: 0x1fb89a, stripe: 0x0d6b5e, dark: 0x16201e, glass: 0x22ffd0, flame: 0x5dffb2, glow: 0x5dffb2 },
+  ai2: { camo: 0x7e7890, body: 0xb2abc2, accent: 0x8a6bff, stripe: 0x5a2a9a, dark: 0x1c1626, glass: 0xa08cff, flame: 0xa08cff, glow: 0xa08cff }
 };
 
+/* ---------------- 程序化蒙皮贴图：迷彩 / 面板线 / 铆钉 / 机徽（虚构） ---------------- */
+let TEXRES = 1024;
+export function setTextureQuality(q) { TEXRES = q === "low" ? 256 : q === "medium" ? 512 : 1024; }
+const SKINS = new Map();
+const hexs = (c) => "#" + c.toString(16).padStart(6, "0");
+function seeded(seed) { let x = seed >>> 0 || 1; return () => ((x = (x * 1664525 + 1013904223) >>> 0) / 4294967296); }
+function roundel(g, cx, cy, r, L) {
+  g.fillStyle = "rgba(255,255,255,0.92)"; g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.fill();
+  g.fillStyle = hexs(L.stripe); g.beginPath(); g.arc(cx, cy, r * 0.82, 0, Math.PI * 2); g.fill();
+  g.fillStyle = hexs(L.accent);
+  g.beginPath();
+  for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + (i / 10) * Math.PI * 2; const rr = i % 2 ? r * 0.3 : r * 0.66; const x = cx + Math.cos(a) * rr, y = cy + Math.sin(a) * rr; if (i) g.lineTo(x, y); else g.moveTo(x, y); }
+  g.closePath(); g.fill();
+}
+/** span：贴图覆盖的模型宽度（模型空间 x/z ∈ [-span/2, span/2]，俯视平面投影） */
+export function makeSkin(L, key, { span = 8, roundels = [], enemy = false } = {}) {
+  const k = key + ":" + TEXRES;
+  if (SKINS.has(k)) return SKINS.get(k);
+  const R = TEXRES, rnd = seeded([...k].reduce((a, c) => a * 31 + c.charCodeAt(0), 7));
+  const mk = () => { const c = document.createElement("canvas"); c.width = c.height = R; return [c, c.getContext("2d")]; };
+  const [cc, g] = mk(), [rc, gr] = mk(), [bc, gb] = mk();
+  const U = (x) => (x / span + 0.5) * R, V = (z) => (0.5 - z / span) * R; // CanvasTexture 默认 flipY
+  g.fillStyle = hexs(L.body); g.fillRect(0, 0, R, R);
+  gr.fillStyle = "rgb(120,120,120)"; gr.fillRect(0, 0, R, R);
+  gb.fillStyle = "rgb(128,128,128)"; gb.fillRect(0, 0, R, R);
+  // 两色/三色迷彩（柔和的块状斑块）
+  if (L.camo != null) {
+    g.fillStyle = hexs(L.camo);
+    for (let i = 0; i < 26; i++) {
+      g.globalAlpha = 0.55 + rnd() * 0.3;
+      g.beginPath();
+      const cx = rnd() * R, cy = rnd() * R, rr = R * (0.04 + rnd() * 0.09);
+      for (let j = 0; j < 7; j++) { const a = (j / 7) * Math.PI * 2; const q = rr * (0.6 + rnd() * 0.6); const x = cx + Math.cos(a) * q * 1.5, y = cy + Math.sin(a) * q; if (j) g.lineTo(x, y); else g.moveTo(x, y); }
+      g.closePath(); g.fill();
+    }
+    g.globalAlpha = 1;
+  }
+  // 细微色差/污渍
+  for (let i = 0; i < 900; i++) {
+    const v = rnd();
+    g.fillStyle = v > 0.5 ? "rgba(255,255,255,0.035)" : "rgba(0,0,0,0.045)";
+    g.fillRect(rnd() * R, rnd() * R, R * 0.01 * (1 + rnd() * 3), R * 0.004 * (1 + rnd() * 3));
+    gr.fillStyle = v > 0.5 ? "rgba(90,90,90,0.25)" : "rgba(170,170,170,0.25)";
+    gr.fillRect(rnd() * R, rnd() * R, R * 0.02, R * 0.012);
+  }
+  // 发动机尾部熏黑
+  const soot = g.createLinearGradient(0, V(span * 0.18), 0, V(span * 0.5));
+  soot.addColorStop(0, "rgba(20,16,12,0)"); soot.addColorStop(1, "rgba(20,16,12,0.45)");
+  g.fillStyle = soot; g.fillRect(U(-0.9), V(span * 0.5), U(0.9) - U(-0.9), V(span * 0.18) - V(span * 0.5));
+  // 面板线 + 铆钉
+  const lw = Math.max(1, R / 420);
+  const step = R / (enemy ? 12 : 16);
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 1; i < R / step; i++) {
+      const p0 = i * step + (rnd() - 0.5) * step * 0.3;
+      let a = 0;
+      while (a < R) {
+        const len = step * (1 + rnd() * 3);
+        if (rnd() > 0.25) {
+          const x0 = pass ? p0 : a, y0 = pass ? a : p0, x1 = pass ? p0 : a + len, y1 = pass ? a + len : p0;
+          g.strokeStyle = "rgba(0,0,0,0.32)"; g.lineWidth = lw; g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+          gb.strokeStyle = "rgb(70,70,70)"; gb.lineWidth = lw * 1.6; gb.beginPath(); gb.moveTo(x0, y0); gb.lineTo(x1, y1); gb.stroke();
+          gr.strokeStyle = "rgb(190,190,190)"; gr.lineWidth = lw * 1.4; gr.beginPath(); gr.moveTo(x0, y0); gr.lineTo(x1, y1); gr.stroke();
+          if (R >= 512) for (let t = 0; t < len; t += R / 90) {
+            const rx = pass ? p0 + lw * 3 : a + t, ry = pass ? a + t : p0 + lw * 3;
+            g.fillStyle = "rgba(0,0,0,0.22)"; g.fillRect(rx, ry, lw * 1.2, lw * 1.2);
+            gb.fillStyle = "rgb(175,175,175)"; gb.fillRect(rx, ry, lw * 1.4, lw * 1.4);
+          }
+        }
+        a += len;
+      }
+    }
+  }
+  // 机徽 + 走道线
+  for (const [x, z, r] of roundels) roundel(g, U(x), V(z), (r / span) * R, L);
+  if (!enemy) {
+    g.strokeStyle = "rgba(0,0,0,0.25)"; g.setLineDash([R / 120, R / 160]); g.lineWidth = lw;
+    for (const s of [-1, 1]) { g.beginPath(); g.moveTo(U(s * 0.75), V(-0.6)); g.lineTo(U(s * 1.4), V(0.9)); g.stroke(); }
+    g.setLineDash([]);
+  }
+  const tex = (c, srgb) => { const t = new THREE.CanvasTexture(c); if (srgb) t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; t.wrapS = t.wrapT = THREE.RepeatWrapping; return t; };
+  const out = { map: tex(cc, true), roughnessMap: tex(rc, false), bumpMap: tex(bc, false), span };
+  SKINS.set(k, out);
+  return out;
+}
+function skinned(mat, sk, bump = 0.6) {
+  mat.color.set(0xffffff);
+  mat.map = sk.map; mat.roughnessMap = sk.roughnessMap; mat.bumpMap = sk.bumpMap; mat.bumpScale = bump;
+  mat.userData.planar = sk.span;
+  return mat;
+}
+
+let CUR_SKIN = null;
+const ROUNDELS = {
+  falcon: [[-2.0, 0.6, 0.36], [2.0, 0.6, 0.36]], thunder: [[-2.4, 0.3, 0.36], [2.4, 0.3, 0.36]], mirage: [[-1.6, 1.3, 0.36], [1.6, 1.3, 0.36]],
+  dragon: [[-1.8, 0.1, 0.3], [1.8, 0.1, 0.3]], starblade: [[-2.2, 0.85, 0.28], [2.2, 0.85, 0.28]], phoenix: [[-2.3, 0.35, 0.4], [2.3, 0.35, 0.4]]
+};
 function mats(L, ultraGlass = true) {
+  const r = mats0(L, ultraGlass);
+  if (CUR_SKIN) { skinned(r.body, CUR_SKIN, 0.5); r.body.metalness = 0.55; r.body.roughness = 0.85; r.body.clearcoat = 0.35; r.body.clearcoatRoughness = 0.35; }
+  return r;
+}
+function mats0(L, ultraGlass = true) {
   return {
     body: physM(L.body, { metalness: 0.68, roughness: 0.3 }),
+    flap: physM(L.body, { metalness: 0.6, roughness: 0.4 }),
     accent: physM(L.accent, { metalness: 0.9, roughness: 0.22 }),
     stripe: physM(L.stripe, { metalness: 0.45, roughness: 0.35 }),
     dark: physM(L.dark, { metalness: 0.85, roughness: 0.34, clearcoat: 0.3 }),
@@ -104,8 +207,41 @@ function engine(g, m, x, y, z, r = 0.25, name = "flameL", { square = false, len 
   }
   const fl = M(cone(r * 0.72, len, 16), m.flame, { p: [x, y, z + 0.45 + len * 0.55], r: RX, cast: false, recv: false, name });
   fl.add(M(cone(r * 0.32, len * 0.55, 12), m.core, { p: [0, len * 0.18, 0], cast: false, recv: false }));
+  // 加力激波环（柔和的菱形亮斑）
+  const dmat = m.diamond || (m.diamond = glowM(0xfff2d8, 0.32));
+  for (let k = 0; k < 3; k++) {
+    const d = M(sph(r * (0.34 - k * 0.07), 10, 8), dmat, { p: [0, -len * 0.42 + k * len * 0.27, 0], s: [1, 0.55, 1], cast: false, recv: false });
+    fl.add(d);
+  }
   g.add(fl);
   return [x, y, z + 0.45 + len];
+}
+
+/** 副翼/升降舵（左右成对，可随转弯偏转） */
+function ailerons(g, m, { xc, len, hinge, y = 0, chord = 0.3, yaw = 0, pitchOnly = false }) {
+  g.userData.ctrl = g.userData.ctrl || { ail: [], rud: [] };
+  for (const s of [-1, 1]) {
+    const piv = new THREE.Group();
+    piv.name = "ctl";
+    piv.rotation.order = "YXZ";
+    piv.position.set(s * xc, y, hinge);
+    piv.rotation.y = s * yaw;
+    piv.add(M(box(len, 0.035, chord), m.flap, { p: [0, 0, chord / 2] }));
+    piv.add(M(box(len, 0.006, 0.01), m.panel, { p: [0, 0.02, 0.01], cast: false }));
+    g.add(piv);
+    g.userData.ctrl.ail.push({ o: piv, s, pitchOnly });
+  }
+}
+function rudder(g, m, { x = 0, y0, h, hinge, chord = 0.3, cant = 0 }) {
+  g.userData.ctrl = g.userData.ctrl || { ail: [], rud: [] };
+  const piv = new THREE.Group();
+  piv.name = "ctl";
+  piv.position.set(x, y0 + h / 2, hinge);
+  piv.rotation.order = "ZYX";
+  piv.rotation.z = cant;
+  piv.add(M(box(0.045, h, chord), m.flap, { p: [0, 0, chord / 2] }));
+  g.add(piv);
+  g.userData.ctrl.rud.push({ o: piv });
 }
 
 function navLights(g, x, y, z) {
@@ -177,6 +313,9 @@ function buildFalcon(L, o) {
   bands(g, m, [-1.6, -0.6, 0.4, 1.3], 0.56);
   g.add(M(box(0.06, 0.02, 3.2), m.stripe, { p: [0, 0.39, 0.3] }));
   navLights(g, 3.05, 0.03, 0.6);
+  ailerons(g, m, { xc: 2.15, len: 1.3, hinge: 1.38, y: -0.02, yaw: -0.06 });
+  rudder(g, m, { x: -0.95, y0: 0.35, h: 0.8, hinge: 2.15, chord: 0.26, cant: 0.45 });
+  rudder(g, m, { x: 0.95, y0: 0.35, h: 0.8, hinge: 2.15, chord: 0.26, cant: -0.45 });
   return finish(g, L, ex, { lights: o.lights });
 }
 
@@ -215,6 +354,9 @@ function buildThunder(L, o) {
   const ex = [engine(g, m, -0.95, 0.55, 2.0, 0.3, "flameL", { len: 1.0 }), engine(g, m, 0.95, 0.55, 2.0, 0.3, "flameR", { len: 1.0 })];
   bands(g, m, [-1.8, -0.8, 0.2, 1.2, 2.0], 0.68);
   navLights(g, 3.52, -0.12, 0.2);
+  ailerons(g, m, { xc: 2.5, len: 1.5, hinge: 0.42, y: -0.15, yaw: 0.07 });
+  rudder(g, m, { x: -1.55, y0: 0.15, h: 0.85, hinge: 2.92, chord: 0.28 });
+  rudder(g, m, { x: 1.55, y0: 0.15, h: 0.85, hinge: 2.92, chord: 0.28 });
   return finish(g, L, ex, { radius: 1.5, lights: o.lights });
 }
 
@@ -245,6 +387,8 @@ function buildMirage(L, o) {
   const ex = [engine(g, m, 0, 0, 2.05, 0.34, "flameL", { len: 1.5 })];
   bands(g, m, [-1.8, -0.8, 0.2, 1.2], 0.5);
   navLights(g, 2.9, -0.05, 1.9);
+  ailerons(g, m, { xc: 1.7, len: 2.0, hinge: 1.98, y: -0.06, yaw: 0.02 });
+  rudder(g, m, { x: 0, y0: 0.4, h: 1.2, hinge: 2.25, chord: 0.3 });
   return finish(g, L, ex, { radius: 1.3, lights: o.lights });
 }
 
@@ -278,6 +422,7 @@ function buildDragon(L, o) {
   bands(g, m, [-1.6, -0.6, 0.4, 1.3], 0.54);
   g.add(M(box(0.06, 0.02, 3.0), m.accent, { p: [0, 0.44, 0.3] }));
   navLights(g, 3.15, 0.0, -0.9);
+  ailerons(g, m, { xc: 2.75, len: 0.85, hinge: -0.5, y: -0.03, yaw: 0.71, chord: 0.26 });
   return finish(g, L, ex, { lights: o.lights });
 }
 
@@ -314,6 +459,7 @@ function buildStarblade(L, o) {
   const ex = [engine(g, m, 0, 0, 1.9, 0.3, "flameL", { len: 1.6 })];
   bands(g, m, [-1.4, -0.4, 0.6], 0.5);
   navLights(g, 3.3, 0.0, 0.1);
+  ailerons(g, m, { xc: 2.85, len: 0.9, hinge: 1.24, y: 0.5, chord: 0.26 });
   return finish(g, L, ex, { radius: 1.3, lights: o.lights });
 }
 
@@ -337,6 +483,8 @@ function buildPhoenix(L, o) {
   }
   const ex = [engine(g, m, -0.75, 0.1, 1.45, 0.22, "flameL", { square: true, len: 0.9 }), engine(g, m, 0.75, 0.1, 1.45, 0.22, "flameR", { square: true, len: 0.9 })];
   navLights(g, 3.6, -0.04, 1.0);
+  ailerons(g, m, { xc: 3.0, len: 1.0, hinge: 0.9, y: -0.06, yaw: -0.5, chord: 0.28 });
+  ailerons(g, m, { xc: 1.55, len: 0.9, hinge: 1.0, y: -0.06, yaw: -0.71, chord: 0.28, pitchOnly: true });
   return finish(g, L, ex, { radius: 1.45, lights: o.lights });
 }
 
@@ -354,7 +502,9 @@ export const AIRCRAFT_BY_ID = Object.fromEntries(AIRCRAFT.map((a) => [a.id, a]))
 export function buildAircraft(id, liveryKey = "p1", { lights = true, ultra = true } = {}) {
   const def = AIRCRAFT_BY_ID[id] || AIRCRAFT[0];
   const L = LIVERIES[liveryKey] || LIVERIES.p1;
-  const g = def.build(L, { lights, ultra });
+  CUR_SKIN = makeSkin(L, "ac:" + def.id + ":" + liveryKey, { span: 8, roundels: ROUNDELS[def.id] || [] });
+  let g;
+  try { g = def.build(L, { lights, ultra }); } finally { CUR_SKIN = null; }
   g.userData.aircraft = def.id;
   return g;
 }
@@ -364,9 +514,10 @@ export function buildAircraft(id, liveryKey = "p1", { lights = true, ultra = tru
  * ===================================================================== */
 const EC = new Map();
 function emats(key, f) { if (!EC.has(key)) EC.set(key, f()); return EC.get(key); }
+const ECAMO = (pal) => { const c = new THREE.Color(pal); c.offsetHSL(0, -0.05, -0.08); return c.getHex(); };
 function eset(pal, glow = 0xff5a3a) {
   return emats(`set${pal}:${glow}`, () => ({
-    body: stdM(pal, { metalness: 0.62, roughness: 0.34 }),
+    body: skinned(stdM(pal, { metalness: 0.6, roughness: 0.9 }), makeSkin({ body: pal, camo: ECAMO(pal), stripe: 0x3a3a3a, accent: glow }, "en:" + pal, { span: 6, enemy: true }), 0.4),
     dark: stdM(0x16141a, { metalness: 0.82, roughness: 0.3 }),
     metal: stdM(0x7a8290, { metalness: 0.9, roughness: 0.28 }),
     panel: stdM(0x0c0e12, { metalness: 0.4, roughness: 0.7 }),
@@ -405,7 +556,7 @@ function rotor(r, blades, mat, hub) {
 }
 
 // 1 黄蜂 · 轻型突击机
-export function enemyScout(pal = 0xc62828) {
+export function enemyScout(pal = 0x7a8290) {
   const m = eset(pal, 0xff6a3a); const g = new THREE.Group();
   g.add(M(lathe("eScout", [[0, -1.3], [0.12, -1.0], [0.26, -0.4], [0.3, 0.3], [0.24, 0.8], [0.18, 0.95]], 12), m.body, { r: RX }));
   g.add(M(sph(0.16, 12, 8), m.glass, { p: [0, 0.18, -0.35], s: [0.8, 0.7, 2] }));
@@ -420,8 +571,8 @@ export function enemyScout(pal = 0xc62828) {
 }
 
 // 2 游隼 · 后掠翼战斗机
-export function enemyFighter(pal = 0x6c2bd9) {
-  const m = eset(pal, 0xff55cc); const g = new THREE.Group();
+export function enemyFighter(pal = 0x5a6270) {
+  const m = eset(pal, 0xffa030); const g = new THREE.Group();
   g.add(M(lathe("eFight", [[0, -1.9], [0.14, -1.6], [0.3, -1.0], [0.42, -0.2], [0.44, 0.8], [0.36, 1.4]], 14), m.body, { r: RX, s: [1.2, 1, 0.8] }));
   g.add(M(sph(0.22, 14, 10), m.glass, { p: [0, 0.26, -0.75], s: [0.8, 0.7, 2.2] }));
   g.add(M(shapeGeo("eFightW", mirrorPts([[0.3, 0.6], [1.7, -0.6], [1.75, -0.95], [0.3, -0.8]]), 0.05, 0.02), m.body, { r: RXn, p: [0, 0, 0.2] }));
@@ -651,8 +802,8 @@ export function enemyWyrm() {
 }
 
 // 11 星蝠 · X 翼太空战机
-export function enemyStarBat(pal = 0x7c4dff) {
-  const m = eset(pal, 0xff4a8a); const g = new THREE.Group();
+export function enemyStarBat(pal = 0x3a4060) {
+  const m = eset(pal, 0xffb030); const g = new THREE.Group();
   g.add(M(lathe("eSB", [[0, -2.2], [0.1, -1.9], [0.26, -1.0], [0.34, 0.2], [0.34, 1.2], [0.26, 1.5]], 8), m.body, { r: RX }));
   g.add(M(sph(0.2, 12, 8), m.glass, { p: [0, 0.22, -0.4], s: [0.8, 0.7, 1.8] }));
   for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
@@ -688,7 +839,7 @@ export function enemySaucer(pal = 0xb8c4d4) {
 
 // 13 哨塔 · 母舰船体双管炮塔（立于塔柱）
 export function enemyHullTurret() {
-  const m = eset(0x3a4250, 0xff3a6a); const g = new THREE.Group();
+  const m = eset(0x3a4250, 0xff9a2a); const g = new THREE.Group();
   g.add(M(cyl(0.7, 1.4, 8.5, 8), m.dark, { p: [0, -4.8, 0] }));
   for (let i = 0; i < 4; i++) g.add(M(tor(0.85 + i * 0.12, 0.06, 6, 16), m.metal, { r: RX, p: [0, -2 - i * 2, 0] }));
   g.add(M(box(0.12, 7, 0.12), m.line, { p: [0.9, -5, 0], r: [0, 0, 0.08], cast: false }));
@@ -703,8 +854,8 @@ export function enemyHullTurret() {
 }
 
 // 14 虚空鳐 · 外星生物战机（滑翔、翼缘发光）
-export function enemyVoidRay(pal = 0x2a1a4a) {
-  const m = eset(pal, 0xc06aff); const g = new THREE.Group();
+export function enemyVoidRay(pal = 0x2a3040) {
+  const m = eset(pal, 0x4ad8ff); const g = new THREE.Group();
   g.add(M(sph(0.8, 20, 12), m.body, { s: [0.9, 0.35, 1.5] }));
   g.add(M(sph(0.22, 12, 8), m.hot, { p: [0, 0.2, -0.6], cast: false }));
   const flap = [];
@@ -805,6 +956,7 @@ export function compactModel(root, min = 4) {
   };
   walk(root);
   for (const k of keep) if (!k.isMesh && !k.isLight && k.children?.length > 1 && k !== ud.hpBar) compactModel(k, 2);
+  _inv.copy(root.matrixWorld).invert(); // 递归会覆盖共享的 _inv，这里恢复
   if (victims.length < min) return root;
   for (const m of victims) {
     _rel.multiplyMatrices(_inv, m.matrixWorld);
@@ -841,6 +993,11 @@ export function compactModel(root, min = 4) {
     const bg = new THREE.BufferGeometry();
     bg.setAttribute("position", new THREE.BufferAttribute(pos, 3));
     bg.setAttribute("normal", new THREE.BufferAttribute(nor, 3));
+    if (mat.userData && mat.userData.planar) {
+      // 俯视平面投影 UV：面板线 / 迷彩 / 机徽在机身与机翼上连续
+      const sp = mat.userData.planar;
+      for (let i = 0; i < n; i++) { uv[i * 2] = pos[i * 3] / sp + 0.5; uv[i * 2 + 1] = 0.5 + pos[i * 3 + 2] / sp; }
+    }
     bg.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
     bg.computeBoundingSphere();
     const mesh = new THREE.Mesh(bg, mat);
@@ -852,4 +1009,30 @@ export function compactModel(root, min = 4) {
   root.traverse((o) => { if (o !== root && o.isGroup && !keep.has(o) && o.children.length === 0) empties.push(o); });
   for (const e of empties) e.parent?.remove(e);
   return root;
+}
+
+/* 补给运输机：慢速飞过，被击落后掉落补给箱（必掉 2 个道具） */
+export function enemySupply() {
+  const m = eset(0x6a7058, 0xffc23a); const g = new THREE.Group(); const spin = [];
+  const crateM = emats("supplyCrate", () => stdM(0xc8a060, { metalness: 0.15, roughness: 0.7 }));
+  const crateB = emats("supplyBand", () => stdM(0x3a2e1a, { metalness: 0.5, roughness: 0.5 }));
+  const FUSE = [[0, -2.2], [0.35, -2.0], [0.6, -1.4], [0.72, -0.4], [0.72, 1.2], [0.5, 2.0], [0.2, 2.5], [0, 2.6]];
+  g.add(M(lathe("supF", FUSE, 20), m.body, { r: RX, s: [1.1, 1, 0.9] }));
+  g.add(M(box(5.6, 0.12, 0.9), m.body, { p: [0, 0.45, 0.1] }));
+  g.add(M(box(2.2, 0.08, 0.6), m.body, { p: [0, 0.3, 2.3] }));
+  g.add(M(box(0.08, 0.9, 0.7), m.body, { p: [0, 0.8, 2.3] }));
+  for (const s of [-1, 1]) {
+    g.add(M(cyl(0.28, 0.28, 1.0, 14), m.dark, { r: RX, p: [s * 1.7, 0.35, -0.2] }));
+    const r = rotor(0.75, 3, m.dark); r.rotation.x = Math.PI / 2; r.position.set(s * 1.7, 0.35, -0.75);
+    g.add(r); spin.push({ o: r, ax: "y", v: 30 });
+    g.add(M(sph(0.07, 8, 6), m.hot, { p: [s * 2.8, 0.5, 0.1], cast: false }));
+  }
+  // 吊挂补给箱
+  const crate = new THREE.Group(); crate.position.set(0, -1.25, 0.2);
+  crate.add(M(box(1.3, 0.9, 1.3), crateM));
+  for (const y of [-0.3, 0.3]) crate.add(M(box(1.34, 0.1, 1.34), crateB, { p: [0, y, 0] }));
+  crate.add(M(box(0.5, 0.5, 0.02), emats("supplyMark", () => emitM(0xffc23a, 0.6)), { p: [0, 0, 0.67], cast: false }));
+  g.add(crate);
+  for (const s of [-1, 1]) g.add(M(cyl(0.015, 0.015, 0.9, 4), m.metal, { p: [s * 0.5, -0.55, 0.2] }));
+  return wrapEnemy(g, 1.9, { spin });
 }

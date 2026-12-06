@@ -983,7 +983,7 @@ const L5M = () => ({
   hullD: new THREE.MeshStandardMaterial({ color: 0x2a323e, roughness: 0.6, metalness: 0.45 }),
   rib: new THREE.MeshStandardMaterial({ color: 0x7a8a9c, roughness: 0.4, metalness: 0.55 }),
   conduit: new THREE.MeshStandardMaterial({ color: 0x0a2a2a, emissive: 0x2ad8c8, emissiveIntensity: 0.9, roughness: 0.3 }),
-  conduitR: new THREE.MeshStandardMaterial({ color: 0x2a0a18, emissive: 0xff3a7a, emissiveIntensity: 0.8, roughness: 0.3 }),
+  conduitR: new THREE.MeshStandardMaterial({ color: 0x2a0a18, emissive: 0xff8a2a, emissiveIntensity: 0.8, roughness: 0.3 }),
   window: new THREE.MeshStandardMaterial({ color: 0x0a1a1a, emissive: 0x6af0e0, emissiveIntensity: 0.55 }),
   pipe: new THREE.MeshStandardMaterial({ color: 0x4a5260, roughness: 0.45, metalness: 0.5 })
 });
@@ -1086,7 +1086,7 @@ export function buildTrench(world, dense) {
   for (let i = 0; i < 4; i++) world.setPiece(() => energyGate(mt), { at: 0, z: -240 - i * 260, x: 0, y: 0, name: "能量闸门" });
   // 光照：沿堑壕的柔和点光（挂在 group 上随堑壕走）
   for (let i = 0; i < 6; i++) {
-    const l = new THREE.PointLight(i % 2 ? 0x44ffee : 0xff5a8a, 1.6, 80, 1.6);
+    const l = new THREE.PointLight(i % 2 ? 0x44ffee : 0xffa040, 1.6, 80, 1.6);
     l.position.set(i % 2 ? 14 : -14, 2, -i * 90);
     world.group.add(l);
     world.recycle.push({ obj: l, span: 540, step: 90 });

@@ -1106,7 +1106,7 @@ export class World {
     const g = new THREE.Group();
     const s1 = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, color: 0x44ffee, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
     s1.scale.set(90, 90, 1);
-    const s2 = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, color: 0xff4488, transparent: true, opacity: 0.6, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+    const s2 = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, color: 0xffa040, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
     s2.scale.set(160, 120, 1);
     g.add(s2, s1);
     const ring = new THREE.Mesh(new THREE.TorusGeometry(30, 1.2, 12, 64), new THREE.MeshBasicMaterial({ color: 0x66ffee, fog: false, transparent: true, opacity: 0.7, blending: THREE.AdditiveBlending }));

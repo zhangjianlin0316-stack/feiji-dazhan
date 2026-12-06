@@ -69,7 +69,7 @@ export const JET_SCHEMES = {
   p1: { body: 0xeceff3, accent: 0xd4a017, stripe: 0xc4192e, dark: 0x1a1e26, glass: 0x1a6cff, flame: 0x4ef0ff },
   p2: { body: 0x23324a, accent: 0x5ce1ff, stripe: 0xff8a1e, dark: 0x0c1018, glass: 0xff9a3a, flame: 0xff9a3a },
   ai1: { body: 0x9fe8d8, accent: 0x1fb89a, stripe: 0x0d6b5e, dark: 0x16201e, glass: 0x22ffd0, flame: 0x5dffb2 },
-  ai2: { body: 0xe9c9ff, accent: 0xb06bff, stripe: 0x5a2a9a, dark: 0x1c1626, glass: 0xd38bff, flame: 0xd38bff },
+  ai2: { body: 0xe9c9ff, accent: 0x8a6bff, stripe: 0x5a2a9a, dark: 0x1c1626, glass: 0xa08cff, flame: 0xa08cff },
   wing: { body: 0x9ad0ff, accent: 0xd4a017, stripe: 0x2a6acc, dark: 0x1a1e26, glass: 0x1a6cff, flame: 0x4ef0ff }
 };
 
@@ -385,7 +385,7 @@ export function createBossCore() {
   const g = new THREE.Group();
   const metal = std(0x3a4250, { metalness: 0.85, roughness: 0.28 });
   const dark = std(0x0c1016, { metalness: 0.9, roughness: 0.25 });
-  const glow = emit(0xff3366, 2.6);
+  const glow = emit(0xff8a1a, 2.4);
   const cyan = emit(0x44ffee, 2);
   const core = mesh(sph(3.2, 24, 16), glow, { cast: false });
   core.name = "core";
@@ -412,8 +412,8 @@ export function createBossCore() {
 export const PICKUP_STYLE = {
   power:    { color: 0xffd23a, name: "火力等级", icon: "P",  shape: "power",   dur: 0,  desc: "主炮升一级（最高 5 级）" },
   spread:   { color: 0xff9944, name: "散射", icon: "散", shape: "fan",     dur: 0,  desc: "扇形弹幕，可叠 3 级" },
-  laser:    { color: 0xff4466, name: "激光", icon: "激", shape: "prism",   dur: 0,  desc: "持续穿透光束，可叠 2 级" },
-  missile:  { color: 0xcc66ff, name: "追踪导弹", icon: "导", shape: "rocket",  dur: 0,  desc: "自动锁定敌机，可叠 2 级" },
+  laser:    { color: 0xff9a1a, name: "激光", icon: "激", shape: "prism",   dur: 0,  desc: "持续穿透光束，可叠 2 级" },
+  missile:  { color: 0xd4dce6, name: "追踪导弹", icon: "导", shape: "rocket",  dur: 0,  desc: "自动锁定敌机，可叠 2 级" },
   shield:   { color: 0x44eeff, name: "护盾", icon: "盾", shape: "ico",     dur: 0,  desc: "抵挡 3 次伤害" },
   wingman:  { color: 0x4aa8ff, name: "僚机", icon: "僚", shape: "plane",   dur: 0,  desc: "小型护航僚机" },
   bomb:     { color: 0xffe066, name: "炸弹", icon: "弹", shape: "bomb",    dur: 0,  desc: "全屏炸弹 +1" },
@@ -425,14 +425,14 @@ export const PICKUP_STYLE = {
   blades:   { color: 0xc0f0ff, name: "环绕飞刃", icon: "刃", shape: "shuriken", dur: 18, desc: "飞刃环绕切割敌机并抵消子弹" },
   freeze:   { color: 0x9ff4ff, name: "冰冻弹", icon: "冰", shape: "crystal", dur: 12, desc: "命中冻结敌人行动" },
   flame:    { color: 0xff6a1a, name: "火焰喷射", icon: "焰", shape: "flame",   dur: 10, desc: "近距离烈焰高额伤害" },
-  blackhole:{ color: 0xb04dff, name: "黑洞炸弹", icon: "洞", shape: "blackhole", dur: 0, desc: "前方生成黑洞吞噬一切" },
+  blackhole:{ color: 0x5a4aff, name: "黑洞炸弹", icon: "洞", shape: "blackhole", dur: 0, desc: "前方生成黑洞吞噬一切" },
   mirror:   { color: 0xa8ffef, name: "分身镜像", icon: "影", shape: "twin",    dur: 15, desc: "两架幻影分身同步开火" },
   star:     { color: 0xfff27a, name: "无敌星", icon: "星", shape: "star",    dur: 8,  desc: "无敌并可撞毁敌机" },
-  double:   { color: 0xff7ad9, name: "双倍得分", icon: "倍", shape: "x2",      dur: 20, desc: "得分翻倍" },
+  double:   { color: 0xe8ff4a, name: "双倍得分", icon: "倍", shape: "x2",      dur: 20, desc: "得分翻倍" },
   rapid:    { color: 0x66ffd2, name: "极速射击", icon: "速", shape: "chevron", dur: 12, desc: "射速大幅提升" },
   reflect:  { color: 0x5effa0, name: "护盾反弹", icon: "反", shape: "hexshield", dur: 10, desc: "敌弹被反射回去" },
   ult:      { color: 0xffb347, name: "能量充能", icon: "能", shape: "battery", dur: 0,  desc: "大招能量 +60%" },
-  revive:   { color: 0xff5d8a, name: "复活之心", icon: "生", shape: "cross",   dur: 0,  desc: "复活倒下的队友（无人倒下则 +1 命）" }
+  revive:   { color: 0x9dff5a, name: "复活之心", icon: "生", shape: "cross",   dur: 0,  desc: "复活倒下的队友（无人倒下则 +1 命）" }
 };
 
 const iconTexCache = new Map();
@@ -506,6 +506,39 @@ function pickupCore(shape, mat, dark) {
   return g;
 }
 
+const labelTexCache = new Map();
+export function labelTexture(type) {
+  if (labelTexCache.has(type)) return labelTexCache.get(type);
+  const st = PICKUP_STYLE[type] || PICKUP_STYLE.spread;
+  const c = document.createElement("canvas");
+  c.width = 256; c.height = 64;
+  const g = c.getContext("2d");
+  const col = "#" + st.color.toString(16).padStart(6, "0");
+  g.fillStyle = "rgba(6,12,24,0.78)";
+  const r = 22;
+  g.beginPath(); g.moveTo(r, 6); g.arcTo(250, 6, 250, 58, r); g.arcTo(250, 58, 6, 58, r); g.arcTo(6, 58, 6, 6, r); g.arcTo(6, 6, 250, 6, r); g.closePath(); g.fill();
+  g.lineWidth = 3; g.strokeStyle = col; g.stroke();
+  g.font = "bold 34px 'Noto Sans CJK SC','Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif";
+  g.textAlign = "center"; g.textBaseline = "middle";
+  g.fillStyle = "#ffffff"; g.shadowColor = col; g.shadowBlur = 10;
+  g.fillText(st.name, 128, 34);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  labelTexCache.set(type, t);
+  return t;
+}
+let haloTex = null;
+function softHaloTex() {
+  if (haloTex) return haloTex;
+  const c = document.createElement("canvas"); c.width = c.height = 128;
+  const g = c.getContext("2d");
+  const grd = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  grd.addColorStop(0, "rgba(255,255,255,0.55)"); grd.addColorStop(0.45, "rgba(255,255,255,0.18)"); grd.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = grd; g.fillRect(0, 0, 128, 128);
+  haloTex = new THREE.CanvasTexture(c);
+  return haloTex;
+}
+
 export function createPickup(type, { light = true } = {}) {
   const g = new THREE.Group();
   const style = PICKUP_STYLE[type] || PICKUP_STYLE.spread;
@@ -529,9 +562,19 @@ export function createPickup(type, { light = true } = {}) {
   icon.scale.setScalar(1.05);
   icon.position.set(0, 1.75, 0);
   g.add(icon);
+  // 柔和光晕（不闪烁，只做缓慢呼吸）
+  const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: softHaloTex(), color: style.color, transparent: true, opacity: 0.55, depthWrite: false, blending: THREE.AdditiveBlending }));
+  halo.scale.setScalar(4.2); halo.name = "halo"; halo.renderOrder = 5;
+  g.add(halo);
+  // 中文名称标签
+  const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: labelTexture(type), transparent: true, depthWrite: false, depthTest: false }));
+  label.scale.set(3.4, 0.85, 1); label.position.set(0, -1.9, 0); label.renderOrder = 30; label.name = "label";
+  g.add(label);
+  icon.material.depthTest = false; icon.renderOrder = 31;
   if (light) g.add(new THREE.PointLight(style.color, 1.6, 12, 2));
+  g.scale.setScalar(1.6);
   g.userData.type = type;
-  g.userData.radius = 1.2;
+  g.userData.radius = 1.6;
   return g;
 }
 
@@ -555,14 +598,14 @@ export function createPlasma(color = 0x7a5cff) {
 export function createBlackHole() {
   const g = new THREE.Group();
   g.add(mesh(sph(2.2, 32, 20), new THREE.MeshBasicMaterial({ color: 0x000000 }), { cast: false }));
-  const disk = mesh(geo("bhDisk", () => new THREE.RingGeometry(2.6, 7.5, 64, 2)), new THREE.MeshBasicMaterial({ color: 0xb04dff, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, depthWrite: false }), { rot: [-1.2, 0, 0], cast: false });
+  const disk = mesh(geo("bhDisk", () => new THREE.RingGeometry(2.6, 7.5, 64, 2)), new THREE.MeshBasicMaterial({ color: 0x6a4cff, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, depthWrite: false }), { rot: [-1.2, 0, 0], cast: false });
   disk.name = "disk";
   g.add(disk);
   const disk2 = mesh(geo("bhDisk2", () => new THREE.RingGeometry(2.3, 4.2, 64, 1)), new THREE.MeshBasicMaterial({ color: 0xffd0a0, transparent: true, opacity: 0.7, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, depthWrite: false }), { rot: [-1.2, 0, 0], cast: false });
   disk2.name = "disk2";
   g.add(disk2);
   g.add(mesh(sph(3.0, 32, 20), new THREE.MeshBasicMaterial({ color: 0x6a2aff, transparent: true, opacity: 0.25, blending: THREE.AdditiveBlending, side: THREE.BackSide, depthWrite: false }), { cast: false }));
-  g.add(new THREE.PointLight(0xb04dff, 12, 60, 1.6));
+  g.add(new THREE.PointLight(0x6a4cff, 12, 60, 1.6));
   return g;
 }
 
@@ -597,10 +640,13 @@ export function createCoin() {
 const bulletMats = new Map();
 export function createBullet(color = 0x66ffff, scale = 1) {
   const g = new THREE.Group();
-  if (!bulletMats.has(color)) bulletMats.set(color, [addGlow(color, 1.1), emit(color, 1.7)]);
+  if (!bulletMats.has(color)) bulletMats.set(color, [
+    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.42, blending: THREE.AdditiveBlending, depthWrite: false }),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(color).lerp(new THREE.Color(0xffffff), 0.45), transparent: true, opacity: 0.78, depthWrite: false })
+  ]);
   const [mat, core] = bulletMats.get(color);
-  g.add(mesh(sph(0.16 * scale, 8, 6), core, { cast: false, receive: false }));
-  g.add(mesh(cyl(0.09 * scale, 0.04 * scale, 0.7 * scale, 6), mat, { rot: [Math.PI / 2, 0, 0], pos: [0, 0, 0.2 * scale], cast: false, receive: false }));
+  g.add(mesh(cyl(0.07 * scale, 0.07 * scale, 0.55 * scale, 6), core, { rot: [Math.PI / 2, 0, 0], cast: false, receive: false }));
+  g.add(mesh(cyl(0.12 * scale, 0.03 * scale, 1.2 * scale, 6), mat, { rot: [Math.PI / 2, 0, 0], pos: [0, 0, 0.45 * scale], cast: false, receive: false }));
   g.userData.radius = 0.25 * scale;
   return g;
 }
@@ -619,18 +665,51 @@ function ebRingTex() {
   return _ebTex;
 }
 const ebMats = new Map();
-export function createEnemyBullet(color = 0xff6644) {
-  if (!ebMats.has(color)) {
-    const core = new THREE.MeshBasicMaterial({ color: new THREE.Color(color).lerp(new THREE.Color(0xfff2e0), 0.35).multiplyScalar(1.15) });
-    const ring = new THREE.SpriteMaterial({ map: ebRingTex(), transparent: true, depthWrite: false });
-    const halo = new THREE.SpriteMaterial({ map: ebRingTex(), color, transparent: true, opacity: 0.35, depthWrite: false, blending: THREE.AdditiveBlending });
-    ebMats.set(color, [core, ring, halo]);
-  }
-  const [core, ring, halo] = ebMats.get(color);
+/* 敌弹统一样式：品红/粉红发光体 + 白色内核 + 深色描边，固定屏幕尺寸、永远绘制在场景之上 */
+const EB_COLOR = "255,46,160";
+function ebOrbTex() {
+  if (_ebOrb) return _ebOrb;
+  const c = document.createElement("canvas"); c.width = c.height = 96;
+  const g = c.getContext("2d");
+  const r = g.createRadialGradient(48, 48, 0, 48, 48, 48);
+  r.addColorStop(0, "rgba(255,255,255,1)"); r.addColorStop(0.2, "rgba(255,255,255,1)");
+  r.addColorStop(0.3, `rgba(${EB_COLOR},1)`); r.addColorStop(0.52, `rgba(${EB_COLOR},1)`);
+  r.addColorStop(0.6, "rgba(30,0,18,0.95)"); r.addColorStop(0.7, "rgba(30,0,18,0.75)");
+  r.addColorStop(0.78, `rgba(${EB_COLOR},0.28)`); r.addColorStop(1, `rgba(${EB_COLOR},0)`);
+  g.fillStyle = r; g.fillRect(0, 0, 96, 96);
+  _ebOrb = new THREE.CanvasTexture(c); _ebOrb.colorSpace = THREE.SRGBColorSpace;
+  return _ebOrb;
+}
+function ebNeedleTex() {
+  if (_ebNeedle) return _ebNeedle;
+  const c = document.createElement("canvas"); c.width = 48; c.height = 128;
+  const g = c.getContext("2d");
+  const cap = (w, h, fill) => { g.fillStyle = fill; g.beginPath(); g.ellipse(24, 64, w, h, 0, 0, Math.PI * 2); g.fill(); };
+  const glow = g.createRadialGradient(24, 64, 0, 24, 64, 60);
+  glow.addColorStop(0, `rgba(${EB_COLOR},0.35)`); glow.addColorStop(1, `rgba(${EB_COLOR},0)`);
+  g.fillStyle = glow; g.fillRect(0, 0, 48, 128);
+  cap(15, 56, "rgba(30,0,18,0.95)");
+  cap(11, 51, `rgb(${EB_COLOR})`);
+  cap(5, 40, "#ffffff");
+  _ebNeedle = new THREE.CanvasTexture(c); _ebNeedle.colorSpace = THREE.SRGBColorSpace;
+  return _ebNeedle;
+}
+let _ebOrb = null, _ebNeedle = null, _ebOrbMat = null;
+export const ENEMY_BULLET_HEX = 0xff2ea0;
+export function createEnemyBullet(kind = "orb", big = false) {
   const g = new THREE.Group();
-  g.add(mesh(sph(0.2, 10, 8), core, { cast: false, receive: false }));
-  const r = new THREE.Sprite(ring); r.scale.setScalar(0.78); g.add(r);
-  const h = new THREE.Sprite(halo); h.scale.setScalar(1.25); g.add(h);
+  let sp;
+  if (kind === "needle") {
+    sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: ebNeedleTex(), transparent: true, depthWrite: false, depthTest: false, sizeAttenuation: false }));
+    sp.scale.set(0.017, 0.044, 1);
+    g.userData.needle = sp;
+  } else {
+    if (!_ebOrbMat) _ebOrbMat = new THREE.SpriteMaterial({ map: ebOrbTex(), transparent: true, depthWrite: false, depthTest: false, sizeAttenuation: false });
+    sp = new THREE.Sprite(_ebOrbMat);
+    sp.scale.setScalar(big ? 0.05 : 0.036);
+  }
+  sp.renderOrder = 60;
+  g.add(sp);
   g.userData.radius = 0.25;
   return g;
 }
@@ -648,11 +727,11 @@ export function createMissile() {
 
 export function createLaserBeam() {
   const mat = new THREE.MeshBasicMaterial({
-    color: 0xff5577, transparent: true, opacity: 0.45,
+    color: 0xffb040, transparent: true, opacity: 0.42,
     blending: THREE.AdditiveBlending, depthWrite: false
   });
   const mat2 = new THREE.MeshBasicMaterial({
-    color: 0xffd6de, transparent: true, opacity: 0.5,
+    color: 0xfff2c8, transparent: true, opacity: 0.5,
     blending: THREE.AdditiveBlending, depthWrite: false
   });
   const g = new THREE.Group();
@@ -664,13 +743,34 @@ export function createLaserBeam() {
   return g;
 }
 
+let _hexTex = null;
+function hexTex() {
+  if (_hexTex) return _hexTex;
+  const c = document.createElement("canvas"); c.width = 256; c.height = 256;
+  const g = c.getContext("2d");
+  g.fillStyle = "#101010"; g.fillRect(0, 0, 256, 256);
+  const R = 18, h = Math.sqrt(3) * R;
+  g.lineWidth = 2.5; g.strokeStyle = "#ffffff";
+  for (let row = -1; row < 256 / h + 1; row++) for (let col = -1; col < 256 / (1.5 * R) + 1; col++) {
+    const cx = col * 1.5 * R, cy = row * h + (col % 2 ? h / 2 : 0);
+    g.beginPath();
+    for (let k = 0; k < 6; k++) { const a = (k / 6) * Math.PI * 2; const x = cx + Math.cos(a) * (R - 2), y = cy + Math.sin(a) * (R - 2); if (k) g.lineTo(x, y); else g.moveTo(x, y); }
+    g.closePath(); g.stroke();
+  }
+  _hexTex = new THREE.CanvasTexture(c);
+  _hexTex.wrapS = _hexTex.wrapT = THREE.RepeatWrapping;
+  _hexTex.repeat.set(4, 2);
+  return _hexTex;
+}
 export function createShieldMesh() {
-  const mat = new THREE.MeshPhysicalMaterial({
-    color: 0x66eeff, transparent: true, opacity: 0.18,
-    emissive: 0x2288aa, emissiveIntensity: 0.6,
-    roughness: 0.1, metalness: 0.1, side: THREE.DoubleSide
+  const mat = new THREE.MeshBasicMaterial({
+    color: 0x66eeff, transparent: true, opacity: 0.35, alphaMap: hexTex(),
+    blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide
   });
-  const m = mesh(sph(2.2, 20, 14), mat, { cast: false, receive: false });
+  const m = mesh(sph(2.2, 32, 20), mat, { cast: false, receive: false });
+  const inner = new THREE.MeshBasicMaterial({ color: 0x66eeff, transparent: true, opacity: 0.07, blending: THREE.AdditiveBlending, depthWrite: false });
+  m.add(mesh(sph(2.12, 24, 16), inner, { cast: false, receive: false }));
+  m.userData.inner = inner;
   m.visible = false;
   return m;
 }
