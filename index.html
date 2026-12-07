@@ -170,8 +170,9 @@
 
   /* ---- v2: 玩家面板 / AI 状态 / 道具图标 / 提示堆叠 ---- */
   .pp {
-    position: absolute; bottom: 18px; width: min(330px, 40vw);
-    background: linear-gradient(180deg, rgba(6,12,24,.72), rgba(6,12,24,.55));
+    /* v6：竖版布局——底部是玩家飞行行，玩家面板移到屏幕上方两侧 */
+    position: absolute; top: 84px; width: min(290px, 34vw);
+    background: linear-gradient(180deg, rgba(6,12,24,.62), rgba(6,12,24,.42));
     border: 1px solid color-mix(in srgb, var(--c) 45%, transparent); border-radius: 14px;
     padding: 10px 12px 10px; backdrop-filter: blur(10px);
     box-shadow: 0 0 24px color-mix(in srgb, var(--c) 18%, transparent), 0 10px 30px rgba(0,0,0,.35);
@@ -179,7 +180,7 @@
   }
   #panelL { left: 18px; }
   #panelR { right: 18px; }
-  body:not(.coop) #panelL { bottom: 18px; }
+  body:not(.coop) #panelL { top: 84px; }
   .pp.dead { filter: grayscale(.85); opacity: .7; }
   .pp.ready { box-shadow: 0 0 30px color-mix(in srgb, var(--c) 55%, transparent); }
   .pp-head { display: flex; justify-content: space-between; align-items: baseline; }
@@ -209,7 +210,8 @@
   .pu sub { position: absolute; right: 2px; bottom: 4px; font-size: 8px; color: rgba(255,255,255,.85); }
   .pu em { position: absolute; left: 0; bottom: 0; height: 4px; width: 100%; background: var(--c); transform-origin: left; }
   .pp-down { display: none; margin-top: 6px; color: #ff8aa8; font-size: 12px; letter-spacing: .14em; text-align: center; }
-  #aiDock { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; gap: 10px; }
+  #aiDock { position: absolute; right: 18px; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; gap: 8px; opacity: .9; }
+  body.coop #aiDock { top: auto; bottom: 46%; transform: none; }
   .ai-chip {
     min-width: 132px; padding: 6px 10px; border-radius: 10px; background: rgba(6,12,24,.62);
     border: 1px solid color-mix(in srgb, var(--c) 50%, transparent); font-size: 11px; letter-spacing: .1em;
@@ -285,7 +287,7 @@
   .craft-card.on { border-color: var(--gold); box-shadow: 0 0 0 1px rgba(244,210,122,.4), 0 0 18px rgba(244,210,122,.18); }
   .craft-card .tag { font-size: 10px; color: var(--gold); min-height: 14px; }
   @media (max-width: 760px) { .hangar-body { grid-template-columns: 1fr; } .hangar-view { min-height: 220px; } .craft-grid { grid-template-columns: repeat(3, 1fr); } }
-  @media (max-width: 720px) { .pp { width: 46vw; padding: 7px 8px; } .pu { width: 24px; height: 24px; } #aiDock { bottom: auto; top: 86px; } }
+  @media (max-width: 720px) { .pp { width: 40vw; padding: 5px 7px; top: 70px; font-size: 11px; } .pp-score { font-size: 14px; } .pp-icons { min-height: 0; margin-top: 4px; gap: 3px; } .pu { width: 22px; height: 22px; } .pu span { font-size: 12px; } #aiDock { top: auto; bottom: auto; top: 40%; right: 6px; } .ai-chip { min-width: 96px; } }
   #dmgLayer { position: fixed; inset: 0; pointer-events: none; z-index: 6; overflow: hidden; }
   #dmgLayer span { position: absolute; left: 0; top: 0; font: 800 15px/1 system-ui, sans-serif; color: #fff7d6; letter-spacing: .5px;
     text-shadow: 0 0 3px #000, 0 1px 2px #000, 0 0 6px rgba(255,160,40,.55); will-change: transform, opacity; white-space: nowrap; }
@@ -395,13 +397,15 @@
     <div class="hint" id="modeHint"></div>
     <div class="hint" id="qualityHint" style="margin-top:4px;color:rgba(244,210,122,.85)"></div>
     <div class="help" id="help1">
-      <b>单人</b>：<kbd>WASD</kbd> / 方向键 / 鼠标拖拽 / 触摸 移动 · 自动射击（按住 <kbd>空格</kbd> 集中火力）<br/>
-      <kbd>Q</kbd> / <kbd>B</kbd> 炸弹 · <kbd>E</kbd> 大招 · <kbd>P</kbd> / <kbd>Esc</kbd> 暂停 · 支持手柄<br/>
+      <b>经典竖版 · 只需左右移动</b>：战机固定在屏幕底部，自动向上射击<br/>
+      <b>单人</b>：<kbd>A</kbd>/<kbd>D</kbd> 或 <kbd>←</kbd>/<kbd>→</kbd> 左右移动 · 鼠标/手指左右拖动 · 按住 <kbd>空格</kbd>/<kbd>J</kbd> 集中火力<br/>
+      <kbd>Q</kbd> / <kbd>B</kbd> 炸弹 · <kbd>E</kbd> 大招 · <kbd>P</kbd> / <kbd>Esc</kbd> 暂停 · 手柄：左摇杆左右 / 十字键左右<br/>
       23 种道具 · 5 级火力 · 6 架可选战机 · 14 种敌机<br/>击败关底首领后可在补给站强化装备 · 「机库」中可为 P1 / P2 分别选机
     </div>
     <div class="help" id="help2" style="display:none">
-      <b>P1</b>：<kbd>WASD</kbd> 移动 · <kbd>空格</kbd> 集中火力 · <kbd>Q</kbd> 炸弹 · <kbd>E</kbd> 大招（鼠标/触摸亦可控制 P1）<br/>
-      <b>P2</b>：方向键 移动 · <kbd>Enter</kbd>/<kbd>小键盘0</kbd> 集中火力 · <kbd>右Shift</kbd>/<kbd>小键盘1</kbd> 炸弹 · <kbd>/</kbd>/<kbd>小键盘2</kbd> 大招<br/>
+      <b>经典竖版 · 只需左右移动</b>：两架战机都固定在底部一行，自动向上射击<br/>
+      <b>P1</b>：<kbd>A</kbd>/<kbd>D</kbd> 左右 · <kbd>空格</kbd>/<kbd>J</kbd> 集中火力 · <kbd>Q</kbd> 炸弹 · <kbd>E</kbd> 大招（鼠标/触摸左右拖动亦可控制 P1）<br/>
+      <b>P2</b>：<kbd>←</kbd>/<kbd>→</kbd> 左右 · <kbd>Enter</kbd>/<kbd>小键盘0</kbd> 集中火力 · <kbd>右Shift</kbd>/<kbd>小键盘1</kbd> 炸弹 · <kbd>/</kbd>/<kbd>小键盘2</kbd> 大招<br/>
       两个手柄自动分配给 P1 / P2 · 双方全部阵亡才会结束 · 「复活之心」或进入下一关可复活队友
     </div>
   </div>

@@ -450,9 +450,21 @@ export const LEVELS = [
   { id: 5, name: "母舰核心", subtitle: "终焉决战", length: 2400, bossName: "外星母核「阿特拉斯」", fog: 0x0a1422, fogNear: 90, fogFar: 760 }
 ];
 
+/* v6 俯视镜头参数：布景只能在战斗平面（y=4）以下；纵向压缩 / 横向收拢，适配俯视画面 */
+const TD_CAP = 1.5;          // 布景最高点（战斗平面 y=4 以下 2.5）
+const TD_XK = 0.5;           // 横向收拢
+const TD_ZK = 0.3;           // 纵向压缩（布景间距）
+const TD_AHEAD = 85, TD_SPREAD = 230, TD_BEHIND = 48;
+const TD_FOG = [null, [120, 560], [130, 640], [95, 420], [400, 2400], [110, 560]];
+const TD_GROUND = [null, null, -16, -18, null, -36];
+const _tdBox = new THREE.Box3();
+
 export class World {
-  constructor(scene) {
+  constructor(scene, fogScene = null) {
     this.scene = scene;
+    this.fogScene = fogScene || scene;
+    this.distScale = 1;
+    this.capGround = null;
     this.group = new THREE.Group();
     scene.add(this.group);
     this.level = 1;
@@ -518,7 +530,7 @@ export class World {
     if (this.sun) { this.scene.remove(this.sun); this.scene.remove(this.sun.target); this.sun = null; }
     if (this.hemi) { this.scene.remove(this.hemi); this.hemi = null; }
     if (this.amb) { this.scene.remove(this.amb); this.amb = null; }
-    this.scene.fog = null;
+    this.fogScene.fog = null;
     this.waterMat = null;
     this.lavaMat = null;
   }
@@ -580,8 +592,9 @@ export class World {
     const obj = pc.prebuilt || compactScenery(pc.factory());
     pc.prebuilt = null;
     obj.visible = true;
-    obj.position.set(pc.x || 0, pc.y || 0, this.lp + (pc.z || -600));
+    obj.position.set((pc.x || 0) * TD_XK, pc.y || 0, this.lp + (pc.z || -600) * TD_ZK);
     this.group.add(obj);
+    this.tdCap(obj);
     const bb = new THREE.Box3().setFromObject(obj);
     const piece = { obj, tick: pc.tick, name: pc.name, minZ: bb.min.z - obj.position.z };
     this.pieces.push(piece);
@@ -598,7 +611,9 @@ export class World {
     this.oct = quality === "ultra" ? 6 : quality === "high" ? 4 : quality === "medium" ? 3 : 2;
     this.hasSun = level !== 5;
     const info = LEVELS[level - 1];
-    this.scene.fog = new THREE.Fog(info.fog, info.fogNear, info.fogFar);
+    const tf = TD_FOG[level];
+    this.fogScene.fog = new THREE.Fog(info.fog, tf ? tf[0] : info.fogNear, tf ? tf[1] : info.fogFar);
+    this.capGround = TD_GROUND[level];
 
     if (level === 1) this.buildSkySea(shadows, dense);
     else if (level === 2) this.buildOcean(shadows, dense);
@@ -610,8 +625,43 @@ export class World {
     for (const r of this.recycle) if (!r.billboard) compactScenery(r.obj, emits);
     for (const L of this.layers) compactScenery(L.obj);
     for (const pc of this.pending) { pc.prebuilt = compactScenery(pc.factory()); }
+    // v6：俯视适配——收拢 / 压缩 / 限高
+    for (const r of this.recycle) {
+      if (r.step || r.followX) continue;
+      r.obj.position.x *= TD_XK;
+      r.obj.position.z *= TD_ZK;
+      this.tdCap(r.obj);
+    }
     this.group.traverse((o) => { if (o.isMesh && !o.userData.castOK) o.castShadow = false; });
   }
+  /** v6：布景限高——不允许任何布景高过战斗平面（俯视镜头下会挡住战斗）。
+   *  贴地物体按比例压低高度（俯视时几乎看不出），悬浮物体整体下移。 */
+  tdCap(obj) {
+    if (!obj || obj.isLight || !obj.isObject3D) return;
+    obj.updateMatrixWorld(true);
+    _tdBox.setFromObject(obj);
+    if (_tdBox.isEmpty()) return;
+    const top = _tdBox.max.y, bot = _tdBox.min.y;
+    if (top <= TD_CAP) return;
+    const g = this.capGround;
+    if (obj.userData.tdSY == null) obj.userData.tdSY = obj.scale.y;
+    const squash = (b) => {
+      const k = Math.max(0.05, (TD_CAP - b) / Math.max(0.01, top - b));
+      obj.scale.y *= k;
+      obj.position.y = b + (obj.position.y - b) * k;
+    };
+    if (g != null && bot < g + 4) { squash(bot); return; }
+    const dy = top - TD_CAP;
+    if (g != null && bot - dy < g + 1) {
+      obj.position.y -= Math.max(0, bot - (g + 1));
+      _tdBox.setFromObject(obj);
+      const t2 = _tdBox.max.y, b2 = _tdBox.min.y;
+      if (t2 > TD_CAP) { const k = Math.max(0.05, (TD_CAP - b2) / Math.max(0.01, t2 - b2)); obj.scale.y *= k; obj.position.y = b2 + (obj.position.y - b2) * k; }
+      return;
+    }
+    obj.position.y -= dy;
+  }
+
   /** 预热用：临时把预建的大场面挂到场景中以便统一编译着色器 */
   prebuiltPieces() { return this.pending.map((p) => p.prebuilt).filter(Boolean); }
 
@@ -674,7 +724,7 @@ export class World {
     this.clouds.sort((a, c) => a.g.position.z - c.g.position.z);
     for (const c of this.clouds) {
       const p = c.g.position;
-      for (const q of c.puffs) b.push(p.x + q.x, p.y + q.y, p.z + q.z + gz, q.w, q.h, c.color, c.op);
+      for (const q of c.puffs) b.push(p.x + q.x, Math.min(p.y + q.y, TD_CAP - 3 - q.h * 0.25), p.z + q.z + gz, q.w, q.h, c.color, c.op);
     }
     b.end();
   }
@@ -782,8 +832,8 @@ export class World {
     const sunDir = new THREE.Vector3(-0.2, 0.28, -1);
     this.makeSky(0x1a0a08, 0x8a2a12, 0x2a0a08, sunDir, 0xff6622, 0);
     this.lights({
-      hemiSky: 0xff6622, hemiGround: 0x2a0a08, hemiInt: 0.55,
-      amb: 0.28, sunColor: 0xff8844, sunInt: 1.55, sunDir, shadows
+      hemiSky: 0xff7a3a, hemiGround: 0x2a0a08, hemiInt: 0.85,
+      amb: 0.42, sunColor: 0xff9a5a, sunInt: 1.75, sunDir, shadows
     });
     const lavaLight = new THREE.PointLight(0xff5510, 4, 180, 1.4);
     lavaLight.position.set(0, 8, -40);
@@ -805,7 +855,7 @@ export class World {
     this.group.add(ground);
     this.recycle.push({ obj: ground, span: 1200, y: -18, x: 0, followX: true });
 
-    const rock = new THREE.MeshStandardMaterial({ color: 0x2a1c18, roughness: 0.9, metalness: 0.15, flatShading: true });
+    const rock = new THREE.MeshStandardMaterial({ color: 0x5a3c30, roughness: 0.9, metalness: 0.15, flatShading: true }); // v6：俯视下提亮岩石
     const n = Math.floor(8 * dense);
     const lavaGlow = new THREE.MeshStandardMaterial({
       color: 0xff3300, emissive: 0xff2a00, emissiveIntensity: 1.3, roughness: 0.5
@@ -921,7 +971,7 @@ export class World {
       ring.rotation.x = Math.PI / 2.3;
       g.add(ring);
     }
-    g.position.set(x, y, z);
+    g.position.set(x, Math.min(y, -60 - r * 2.4), z); // v6：行星沉到战场下方深处（俯视远景）
     g.userData.spinY = 0.05;
     this.group.add(g);
     this.anim.push(g);
@@ -1004,7 +1054,7 @@ export class World {
       m.renderOrder = -5 + i;
       m.frustumCulled = false;
       this.group.add(m);
-      this.layers.push({ obj: m, dist: dists[i], y: t.userData.y ?? -150 + H / 2, par: 0.06 + i * 0.05 });
+      this.layers.push({ obj: m, dist: dists[i], y: t.userData.y ?? -150 + H / 2, par: 0.06 + i * 0.05, td: false });
     }
   }
 
@@ -1052,7 +1102,7 @@ export class World {
     }
     grp.renderOrder = -2;
     this.group.add(grp);
-    this.layers.push({ obj: grp, dist: 520, y: 40, par: 0.3 });
+    this.layers.push({ obj: grp, dist: 520, y: 40, par: 0.3, td: false });
   }
 
   addEmbers(count, color) {
@@ -1119,13 +1169,13 @@ export class World {
     const ringGeo = new THREE.RingGeometry(r * 1.35, r * 2.3, 128, 1);
     const uv = ringGeo.attributes.uv; const pp = ringGeo.attributes.position;
     for (let i = 0; i < uv.count; i++) { const d = Math.hypot(pp.getX(i), pp.getY(i)); uv.setXY(i, (d - r * 1.35) / (r * 0.95), 0.5); }
-    const ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ map: ringTex, transparent: true, side: THREE.DoubleSide, fog: false, depthWrite: false, opacity: 0.8 }));
+    const ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ map: ringTex, transparent: true, side: THREE.DoubleSide, fog: false, depthWrite: false, opacity: 0.42 }));
     ring.rotation.set(Math.PI / 2.25, 0.25, 0);
     g.add(ring);
     g.userData.spinY = 0.01;
     this.group.add(g);
     this.anim.push(g);
-    this.layers.push({ obj: g, dist: 1250, y: -40, par: 0.02, xOff: -520 });
+    this.layers.push({ obj: g, dist: 1250, y: -40, par: 0.02, xOff: -520, td: { x: -230, y: -560, dz: -140 } });
   }
 
   addStarLayers(dense) {
@@ -1140,7 +1190,7 @@ export class World {
       const p = new THREE.Points(g, new THREE.PointsMaterial({ size: L ? 2.2 : 1.3, sizeAttenuation: false, color: L ? 0xcfe0ff : 0xffffff, transparent: true, opacity: L ? 0.9 : 0.6, fog: false, depthWrite: false }));
       p.frustumCulled = false;
       this.group.add(p);
-      this.layers.push({ obj: p, dist: 700 - L * 200, y: 0, par: 0.1 + L * 0.2 });
+      this.layers.push({ obj: p, dist: 700 - L * 200, y: 0, par: 0.1 + L * 0.2, td: { y: -440 + L * 40, dz: -60 } });
     }
   }
 
@@ -1156,7 +1206,7 @@ export class World {
     ring.name = "ring";
     g.add(ring);
     this.group.add(g);
-    this.layers.push({ obj: g, dist: 300, y: 3, par: 0.9, pulse: true });
+    this.layers.push({ obj: g, dist: 300, y: 3, par: 0.9, pulse: true, td: false });
   }
 
   update(dt, playerZ, playerX, cam) {
@@ -1179,10 +1229,15 @@ export class World {
     }
     if (this.waterMat) this.waterMat.uniforms.uTime.value += dt;
     if (this.lavaMat) this.lavaMat.uniforms.uTime.value += dt;
-    if (this.stars) this.stars.position.z = playerZ - 200;
+    if (this.stars) { this.stars.position.z = playerZ - 200; this.stars.position.y = -262; }
     const camLZ = cam.position.z - gz;
     for (const L of this.layers) {
-      L.obj.position.set(cam.position.x * (1 - L.par) + (L.xOff || 0), L.y, camLZ - L.dist);
+      if (L.td === false) { L.obj.visible = false; continue; }
+      if (L.td) {
+        // v6：远景层平铺在战斗平面下方深处
+        L.obj.position.set(cam.position.x * (1 - L.par) + (L.td.x || 0), L.td.y, camLZ + (L.td.dz ?? -60));
+        if (L.td.flat) L.obj.rotation.set(-Math.PI / 2, 0, L.td.rot || 0);
+      } else L.obj.position.set(cam.position.x * (1 - L.par) + (L.xOff || 0), L.y, camLZ - L.dist);
       if (L.pulse) {
         const k = 1 + Math.sin(this.time * 0.8) * 0.05;
         L.obj.scale.setScalar(k);
@@ -1193,7 +1248,7 @@ export class World {
     for (const c of this.cloudSeas) {
       c.material.uniforms.uTime.value += dt;
       c.position.x = cam.position.x;
-      c.position.z = camLZ - 600;
+      c.position.z = camLZ - 300;
     }
     for (const e of this.embers) {
       e.material.uniforms.uTime.value += dt;
@@ -1203,7 +1258,7 @@ export class World {
       if (o.userData?.spinY) o.rotation.y += o.userData.spinY * dt;
       if (o.isPointLight) {
         o.intensity = 3.5 + Math.sin(this.time * 1.2) * 0.6;
-        o.position.z = playerZ - 50;
+        o.position.z = playerZ - 22;
       }
     }
     for (const o of this.ticks) o.userData.tick(o, dt, this.time);
@@ -1212,7 +1267,7 @@ export class World {
     // 大场面
     const dist = this.startPZ == null ? 0 : this.startPZ - playerZ;
     for (let i = this.pending.length - 1; i >= 0; i--) {
-      if (dist >= (this.pending[i].at || 0)) { this.spawnPiece(this.pending[i]); this.pending.splice(i, 1); }
+      if (dist >= (this.pending[i].at || 0) * this.distScale) { this.spawnPiece(this.pending[i]); this.pending.splice(i, 1); }
     }
     for (let i = this.pieces.length - 1; i >= 0; i--) {
       const pc = this.pieces[i];
@@ -1220,8 +1275,8 @@ export class World {
       if (pc.obj.position.z + pc.minZ > lp + 120) { this.group.remove(pc.obj); this.pieces.splice(i, 1); }
     }
 
-    const ahead = 850;
-    const behind = 80;
+    const ahead = TD_AHEAD;
+    const behind = TD_BEHIND;
     for (const r of this.recycle) {
       const obj = r.obj;
       if (r.spin && obj.userData.spin) {
@@ -1231,11 +1286,19 @@ export class World {
       if (r.billboard) {
         for (const c of obj.children) c.quaternion.copy(cam.quaternion);
       }
-      if (obj.position.z > lp + behind) {
+      if (obj.position.z > lp + (r.step ? behind + 40 : behind)) {
         const step = r.step || 0;
         if (step) obj.position.z -= r.span;
-        else obj.position.z = lp - ahead - rand(0, 200);
-        if (r.onRecycle) r.onRecycle(obj);
+        else {
+          obj.position.z = lp - ahead - rand(0, TD_SPREAD);
+          const x0 = obj.position.x;
+          if (r.onRecycle) {
+            obj.scale.y = obj.userData.tdSY || obj.scale.y;
+            r.onRecycle(obj);
+            if (obj.position.x !== x0) obj.position.x *= TD_XK;
+            this.tdCap(obj);
+          }
+        }
       }
       if (r.followX) {
         obj.position.x = playerX * 0.05;
@@ -1245,8 +1308,10 @@ export class World {
 
     if (this.sun && this.skyMat) {
       const d = this.skyMat.uniforms.uSunDir.value;
-      this.sun.position.set(playerX + d.x * 90, 20 + d.y * 80, playerZ + d.z * 90);
-      this.sun.target.position.set(playerX, 2, playerZ - 40);
+      // v6：俯视镜头下用更陡的光照方向（顶面受光、阴影短），阴影区域对准战场中心
+      const l = Math.hypot(d.x, Math.max(d.y, 1.25), d.z) || 1;
+      this.sun.position.set(d.x / l * 110, -4 + Math.max(d.y, 1.25) / l * 110, playerZ - 20 + d.z / l * 110);
+      this.sun.target.position.set(0, -4, playerZ - 20);
       this.sun.target.updateMatrixWorld();
     }
   }

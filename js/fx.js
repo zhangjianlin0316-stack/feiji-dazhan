@@ -134,7 +134,7 @@ export class FX {
     if (cam) r.quaternion.copy(cam.quaternion);
     else r.rotation.set(-Math.PI / 2.6, 0, 0);
     r.material.color.set(color);
-    r.material.opacity = 0.9;
+    r.material.opacity = 0.6;
     r.scale.setScalar(0.5);
     r.userData.life = life; r.userData.max = life; r.userData.size = size;
   }
@@ -174,10 +174,11 @@ export class FX {
     if (debris) this.debrisBurst(pos, big ? 18 : 5, big ? 26 : 14);
     if (big) {
       for (let i = 0; i < 10; i++) this.spawn(pos, 0xffeecc, speed * 0.4, life * 1.4, size * 2.2);
-      this.shockwave(pos, 0xffd8a0, 26, 0.7, cam);
-      this.shockwave(pos, color, 16, 0.5, cam);
+      // v6：俯视镜头下冲击波环缩小、更淡，避免大圆环盖住战场
+      this.shockwave(pos, 0xffd8a0, 12, 0.6, cam);
+      this.shockwave(pos, color, 8, 0.45, cam);
     } else if (count >= 18) {
-      this.shockwave(pos, color, 7, 0.35, cam);
+      this.shockwave(pos, color, 4.5, 0.32, cam);
     }
     if (this.burstLights.length) {
       const slot = this.burstLights.find((b) => b.t <= 0) || this.burstLights[0];
@@ -270,7 +271,7 @@ export class FX {
       if (u.life <= 0) { r.visible = false; continue; }
       const k = 1 - u.life / u.max;
       r.scale.setScalar(0.5 + u.size * (1 - Math.pow(1 - k, 3)));
-      r.material.opacity = 0.9 * (1 - k);
+      r.material.opacity = 0.6 * (1 - k);
     }
     const fb = this.flashBatch, sb = this.smokeBatch; fb.begin(); sb.begin();
     for (const s of this.sprites) {

@@ -34,8 +34,14 @@ const STORAGE_MODE = "feiji-dazhan-mode";
 const STORAGE_SET = "feiji-dazhan-settings";
 const STORAGE_CRAFT = "feiji-dazhan-aircraft";
 const QUALITIES = ["ultra", "high", "medium", "low"];
-const XBOUND = 16.5;
-const YMIN = -3.5, YMAX = 13;
+/* v6：经典竖版俯视布局。所有战斗单位都在 y = PY 的水平“战斗平面”上，屏幕上方 = 飞行方向（-Z）。
+   战斗坐标系静止（scrollZ 恒为 0，玩家行在 z = 0），只有背景在向下卷动（bgZ）。所有碰撞都是平面内的 2D 判定。 */
+const PY = 4;
+let XBOUND = 16.5;          // 玩家行的可见半宽（随屏幕比例自动计算，竖屏手机也适配）
+const YMIN = PY - 3, YMAX = PY + 3;
+const FIELD = { top: -46, bottom: 6, xb: 18, xt: 22, H: 55, camZ: 0, ndcY: -0.7, xs: 1 };
+const CAM_PITCH_DEG = 72, CAM_FOV = 45;
+let bgZ = 0;
 const PICKUP_TYPES = Object.keys(PICKUP_STYLE);
 const PICKUP_WEIGHT = {
   power: 10, spread: 6, laser: 5, missile: 5, shield: 6, wingman: 4, bomb: 5, life: 2.5, slow: 3, magnet: 4,
@@ -100,7 +106,7 @@ const craft = loadCraft();
 /* ---------------- renderer ---------------- */
 const wrap = $("canvas-wrap");
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(58, 1, 0.2, 2600);
+const camera = new THREE.PerspectiveCamera(CAM_FOV, 1, 0.5, 2600);
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance", alpha: false, stencil: false });
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -211,6 +217,7 @@ function resize() {
   const w = Math.max(1, window.innerWidth), h = Math.max(1, window.innerHeight);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
+  layoutField();
   renderer.setPixelRatio(currentDpr());
   renderer.setSize(w, h, false);
   if (composer) {
@@ -221,6 +228,33 @@ function resize() {
   if (cinePass) cinePass.uniforms.uAspect.value = w / h;
 }
 window.addEventListener("resize", resize);
+
+/* v6 视场布局：相机固定俯视（约 72° 下俯），把屏幕 NDC 点投射到战斗平面，
+   求出：屏幕顶边 z、底边 z、玩家行（屏幕底部 15%）的半宽，再反推相机高度，
+   使「玩家行 → 屏幕顶边」始终约 46 个单位，横向宽度 = 当前屏幕宽度。 */
+function fieldHit(nx, ny, a) {
+  const tv = Math.tan(THREE.MathUtils.degToRad(CAM_FOV / 2)), th = tv * a;
+  const p = THREE.MathUtils.degToRad(-CAM_PITCH_DEG), c = Math.cos(p), sn = Math.sin(p);
+  const dx = nx * th, dy = ny * tv, dz = -1;
+  const y = dy * c - dz * sn, z = dy * sn + dz * c;
+  const t = -1 / y;
+  return [dx * t, z * t];
+}
+function layoutField() {
+  const a = Math.max(0.3, camera.aspect || 1);
+  const top = fieldHit(0, 1, a)[1], bot = fieldHit(0, -1, a)[1];
+  const [xb, pz] = fieldHit(1, FIELD.ndcY, a);
+  const xt = fieldHit(1, 1, a)[0];
+  const H = Math.max(42 / (pz - top), 12.5 / xb);
+  FIELD.H = H;
+  FIELD.camZ = -pz * H;
+  FIELD.top = top * H + FIELD.camZ;
+  FIELD.bottom = bot * H + FIELD.camZ;
+  FIELD.xb = xb * H;
+  FIELD.xt = xt * H;
+  XBOUND = Math.max(10, FIELD.xb - 2.4);
+  FIELD.xs = clamp(XBOUND / 16.5, 0.75, 2.6);
+}
 
 function applyQuality(q, forced = null) {
   if (q === "auto") { qPref = "auto"; q = forced || autoTier(); }
@@ -249,7 +283,18 @@ function applyQuality(q, forced = null) {
 
 const fx = new FX(scene);
 let booted = false;
-const world = new World(scene);
+const worldRoot = new THREE.Group();
+worldRoot.name = "worldRoot";
+scene.add(worldRoot);
+const worldCam = new THREE.Object3D(); // 世界坐标系（随 bgZ 卷动）中的相机代理
+const world = new World(worldRoot, scene);
+function syncWorldRoot() {
+  worldRoot.position.z = -bgZ;
+  worldCam.position.copy(camera.position);
+  worldCam.position.z += bgZ;
+  worldCam.quaternion.copy(camera.quaternion);
+  worldCam.updateMatrixWorld();
+}
 
 /* ---------------- pilots ---------------- */
 const PILOT_DEFS = {
@@ -458,23 +503,28 @@ function clearEntities() {
 const FORMATION = {
   p1: () => (mode.players === 2 ? -3.2 : 0),
   p2: () => 3.2,
-  ai1: () => -8,
-  ai2: () => 8
+  ai1: () => -8 * Math.min(FIELD.xs, 1.5),
+  ai2: () => 8 * Math.min(FIELD.xs, 1.5)
 };
 
 function placePilots(z = 0) {
   scrollZ = z;
   for (const p of pilots) {
-    p.zOff = p.human ? 0 : 1.6;
-    p.mesh.position.set(FORMATION[p.id](), p.human ? 4 : 3, z + p.zOff);
+    p.zOff = p.human ? 0 : -3.2; // AI 僚机在玩家行略上方
+    p.mesh.position.set(FORMATION[p.id](), PY, z + p.zOff);
     p.vx = p.vy = 0;
     p.bank = p.pitch = 0;
-    p.wingmen.forEach((w, i) => w.position.set(p.mesh.position.x + (i ? 3 : -3), 4, z + 3));
+    p.wingmen.forEach((w, i) => w.position.set(p.mesh.position.x + (i ? 3 : -3), PY, z + 3));
   }
-  anchor.set(0, 4, z);
+  anchor.set(0, PY, z);
 }
 
-function levelSpeed() { return 74 + level * 7; }
+/* v6：背景卷动速度（俯视下画面可见纵深只有 ~55 单位，速度相应降低）；
+   关卡进度/波次距离按同一比例缩放，保持各关时长与 v5 接近（略长 ~1.7 倍，节奏更从容） */
+const TIME_K = 1.7;
+function levelSpeed(lv = level) { return 22 + lv * 2; }
+function distK(lv = level) { return TIME_K * levelSpeed(lv) / (74 + lv * 7); }
+function levelLen(lv = level) { return LEVELS[lv - 1].length * distK(lv); }
 
 /* ---------------- waves ---------------- */
 function wavesOf(lv) {
@@ -488,7 +538,8 @@ function wavesOf(lv) {
     { scout: 0x6a7088, fighter: 0x4a5070, gun: 0x50607a, bat: 0x3a4060, inter: 0x2a2e48 },
     { scout: 0x707480, fighter: 0x40465a, gun: 0x3a5a5a, bat: 0x4a4658, ray: 0x2a3040, inter: 0x2a2a34 }
   ][lv];
-  const push = (at, form, type, n) => w.push({ at, form, type, n, pal });
+  const dk = distK(lv);
+  const push = (at, form, type, n) => w.push({ at: at * dk, form, type, n, pal });
   if (lv === 1) {
     push(140, "v", "scout", 5);
     push(320, "line", "scout", 7);
@@ -581,6 +632,7 @@ function beginLevel(lv, { z = 0 } = {}) {
   waveList = wavesOf(lv);
   waveIndex = 0;
   clearEntities();
+  world.distScale = distK(lv);
   world.build(lv, quality);
   placePilots(z);
   if (booted) prewarm(lv);
@@ -683,13 +735,41 @@ function spawnEnemy(type, x, y, z, opt = {}) {
   e.ai = opt.ai || "straight";
   e.amp = opt.amp || 6;
   e.phase = opt.phase || rand(0, Math.PI * 2);
-  e.vel = new THREE.Vector3(opt.vx || 0, opt.vy || 0, opt.vz != null ? opt.vz : 28);
+  e.vel = new THREE.Vector3(opt.vx || 0, 0, opt.vz != null ? opt.vz : 10);
   e.hold = opt.hold || 0;
-  if (e.ground) { e.ai = "ground"; e.localZ = z - world.group.position.z; }
+  e.holdZ = opt.holdZ != null ? opt.holdZ : FIELD.top + 14;
+  if (e.ground) { e.ai = "ground"; groundify(e); }
+  e.mesh.position.y = PY;
   if (curWave) { e.wave = curWave; curWave.members++; }
   scene.add(e.mesh);
   enemies.push(e);
   return e;
+}
+/* 地面/海面单位：碰撞点留在战斗平面上，模型沿相机视线推到地面高度并等比放大，
+   因此从俯视镜头看它就“贴在地面上”，而判定仍与屏幕位置一致。 */
+const GROUND_Y = [0, -12, -16, -18, -40, -36];
+function groundify(e) {
+  const model = e.mesh;
+  const wrapG = new THREE.Group();
+  wrapG.position.copy(model.position);
+  wrapG.userData = model.userData;
+  const mk = model.getObjectByName("marker");
+  if (mk) { model.remove(mk); wrapG.add(mk); }
+  model.position.set(0, 0, 0);
+  wrapG.add(model);
+  e.model = model;
+  e.modelScale = model.scale.x || 1;
+  e.mesh = wrapG;
+}
+function groundScale() {
+  const camY = PY + FIELD.H, gy = GROUND_Y[level] ?? -14;
+  return (camY - gy) / (camY - PY);
+}
+function placeGroundModel(e, s) {
+  const pos = e.mesh.position, m = e.model;
+  if (!m) return;
+  m.position.set((pos.x - 0) * (s - 1), (pos.y - (PY + FIELD.H)) * (s - 1), (pos.z - FIELD.camZ) * (s - 1));
+  m.scale.setScalar(s * (e.modelScale || 1));
 }
 let curWave = null;
 function launchWave(w) {
@@ -697,47 +777,49 @@ function launchWave(w) {
   try { launchWaveInner(w); } finally { curWave = null; }
 }
 function launchWaveInner(w) {
-  const z = scrollZ - 190;
+  // v6：全部从屏幕顶端外侧进场，向下/横向移动；悬停型停在屏幕上部
+  const z = FIELD.top - 6;
   const pal = w.pal;
   const n = w.n || 1;
   const type = w.type;
   const form = w.form;
+  const XS = Math.min(FIELD.xs, 1.7), XT = Math.min(FIELD.xt, XBOUND * 1.15);
+  const hz = (k = 0) => FIELD.top + 14 + k;
   if (form === "v") {
     for (let i = 0; i < n; i++) {
       const k = i - (n - 1) / 2;
-      spawnEnemy(type, k * 3.3, 5 + Math.abs(k) * 1.1, z - Math.abs(k) * 5, { pal, ai: "straight" });
+      spawnEnemy(type, k * 3.8 * XS, PY, z - Math.abs(k) * 3.4, { pal, ai: "straight", vz: 11 });
     }
   } else if (form === "line") {
     for (let i = 0; i < n; i++) {
       const k = i - (n - 1) / 2;
-      spawnEnemy(type, k * 4.0, 5, z, { pal, ai: "sine", phase: i * 0.6 });
+      spawnEnemy(type, k * 4.8 * XS, PY, z, { pal, ai: "sine", amp: 2.5, phase: i * 0.6, vz: 8 });
     }
   } else if (form === "pair" || form === "gun") {
     for (let i = 0; i < n; i++) {
       const k = i - (n - 1) / 2;
-      spawnEnemy(type, k * 7, 5 + (i % 2) * 2, z - i * 10, { pal, ai: "hold", hold: 4, vz: 8 });
+      spawnEnemy(type, k * 10 * XS, PY, z - i * 5, { pal, ai: "hold", hold: 4.5, vz: 12, holdZ: hz(i % 2 ? 6 : 0) });
     }
   } else if (form === "sine") {
-    for (let i = 0; i < n; i++) {
-      spawnEnemy(type, (i - (n - 1) / 2) * 2.5, 4, z - i * 6, { pal, ai: "sine", amp: 8 });
-    }
+    const x0 = rand(-0.35, 0.35) * XBOUND;
+    for (let i = 0; i < n; i++) spawnEnemy(type, x0, PY, z - i * 4.5, { pal, ai: "sine", amp: 7 * XS, phase: 0, vz: 10 });
   } else if (form === "swarm") {
     for (let i = 0; i < n; i++) {
-      spawnEnemy(type, rand(-12, 12), rand(1, 10), z - rand(0, 40), { pal, ai: Math.random() > 0.5 ? "sine" : "straight", vz: rand(22, 40) });
+      spawnEnemy(type, rand(-0.85, 0.85) * XT, PY, z - rand(0, 34), { pal, ai: Math.random() > 0.5 ? "sine" : "straight", amp: rand(2, 5), vz: rand(8, 13) });
     }
   } else if (form === "dive") {
-    for (let i = 0; i < n; i++) {
-      spawnEnemy(type, rand(-14, 14), rand(6, 12), z - i * 8, { pal, ai: "dive", vz: 10 });
-    }
+    for (let i = 0; i < n; i++) spawnEnemy(type, rand(-0.8, 0.8) * XT, PY, z - i * 6, { pal, ai: "dive", vz: 9 });
   } else if (form === "surround") {
     for (let i = 0; i < n; i++) {
       const side = i % 2 ? 1 : -1;
-      spawnEnemy(type, side * 18, rand(2, 10), z - i * 4, { pal, ai: "aim", vx: -side * 8, vz: 18 });
+      spawnEnemy(type, side * (XT + 3), PY, hz(rand(-4, 10)) - i * 2, { pal, ai: "aim", vx: -side * 9, vz: 3 });
     }
   } else if (form === "turret") {
     for (let i = 0; i < n; i++) {
-      const side = i % 2 ? 15 : -15;
-      spawnEnemy("turret", side * rand(0.55, 1), -3, z - i * 18, { pal });
+      const side = i % 2 ? 1 : -1;
+      // Lv5：炮台位于堑壕底部，横向范围限制在堑壕内（投影到战斗平面）
+      const tx = level === 5 ? Math.min(XBOUND * 0.85, 26 / groundScale()) : XBOUND * 0.85;
+      spawnEnemy("turret", side * rand(0.35, 1) * tx, PY, z - i * 12, { pal });
     }
   } else if (form === "mix") {
     launchWave({ form: "v", type: "scout", n: 5, pal });
@@ -745,21 +827,21 @@ function launchWaveInner(w) {
   } else if (form === "heli") {
     for (let i = 0; i < n; i++) {
       const k = i - (n - 1) / 2;
-      spawnEnemy(type, k * 8, rand(4, 9), z - i * 12, { pal, ai: "hover", hold: 6.5, vz: 34, phase: i * 1.7 });
+      spawnEnemy(type, k * 10 * XS, PY, z - i * 6, { pal, ai: "hover", hold: 6.5, vz: 12, phase: i * 1.7, holdZ: hz(i * 4) });
     }
   } else if (form === "bomber") {
-    for (let i = 0; i < n; i++) spawnEnemy(type, (i - (n - 1) / 2) * 12, rand(7, 10), z - i * 20, { pal, ai: "hold", hold: 7.5, vz: 6 });
+    for (let i = 0; i < n; i++) spawnEnemy(type, (i - (n - 1) / 2) * 16 * XS, PY, z - i * 8, { pal, ai: "hold", hold: 7.5, vz: 7, holdZ: hz(2 + i * 4) });
   } else if (form === "ships") {
-    for (let i = 0; i < n; i++) spawnEnemy("ship", (i % 2 ? 1 : -1) * rand(3, 12), -1, z - i * 34, { pal });
+    for (let i = 0; i < n; i++) spawnEnemy("ship", (i % 2 ? 1 : -1) * rand(0.2, 0.75) * XBOUND, PY, z - i * 20, { pal });
   } else if (form === "lavat") {
-    for (let i = 0; i < n; i++) spawnEnemy("lavaturret", (i % 2 ? 1 : -1) * rand(5, 15), -2, z - i * 22, { pal });
+    for (let i = 0; i < n; i++) spawnEnemy("lavaturret", (i % 2 ? 1 : -1) * rand(0.25, 0.85) * XBOUND, PY, z - i * 14, { pal });
   } else if (form === "weave") {
     for (let i = 0; i < n; i++) {
       const k = i - (n - 1) / 2;
-      spawnEnemy(type, k * 3.2, 5 + Math.sin(i) * 3, z - Math.abs(k) * 6, { pal, ai: "weave", amp: 7, phase: i * 0.9, vz: 30 });
+      spawnEnemy(type, k * 4.2 * XS, PY, z - Math.abs(k) * 4, { pal, ai: "weave", amp: 6, phase: i * 0.9, vz: 9 });
     }
   } else if (form === "glide") {
-    for (let i = 0; i < n; i++) spawnEnemy(type, rand(-13, 13), rand(2, 11), z - i * 9, { pal, ai: "glide", amp: rand(4, 7), vz: rand(18, 26), phase: i });
+    for (let i = 0; i < n; i++) spawnEnemy(type, rand(-0.75, 0.75) * XT, PY, z - i * 6, { pal, ai: "glide", amp: rand(3, 6), vz: rand(7, 10), phase: i });
   }
 }
 
@@ -803,10 +885,10 @@ function spawnBullet(x, y, z, vx, vy, vz, dmg, color, team, radius = 0.3, extra 
     b = ring[BULLET_CUR[key]++ % ring.length];
     b.mesh.userData = {};
   }
-  b.mesh.position.set(x, y, z);
-  b.vel.set(vx, vy, vz);
+  b.mesh.position.set(x, PY, z);
+  b.vel.set(vx, 0, vz);
   b.color.set(color);
-  b.dmg = dmg; b.life = 2.4; b.radius = radius; b.team = team;
+  b.dmg = dmg; b.life = team === "player" ? 1.8 : 8; b.radius = radius; b.team = team;
   b.owner = null; b.freeze = false; b.pierce = false; b.hit = null; b.plasma = false; b.kind = "orb"; b.scale = 1; b.big = radius >= 0.38;
   if (extra) Object.assign(b, extra);
   arr.push(b);
@@ -853,7 +935,7 @@ function fireMain(p) {
   const dmg = (1 + (lv - 1) * 0.4 + (p.human ? 0 : -0.15)) * (p.focus ? 1.15 : 1) * (p.craft?.power || 1);
   const freeze = (p.timers.freeze || 0) > 0;
   const col = freeze ? 0x9ff4ff : p.def.bullet;
-  const sp = -215;
+  const sp = -125; // v6：俯视画面纵深较短，子弹速度相应降低（仍约 0.4 秒飞出屏幕）
   p.shotN++;
   for (const [dx, ang0] of MAIN_PATTERNS[lv]) {
     const ang = p.focus ? ang0 * 0.25 : ang0;
@@ -864,16 +946,16 @@ function fireMain(p) {
     for (let i = 0; i < ways; i++) {
       const k = i - (ways - 1) / 2;
       const a = k * (p.focus ? 0.08 : 0.17);
-      spawnBullet(o.x, o.y, o.z - 2, -210 * Math.sin(a), 0, -210 * Math.cos(a), dmg * 0.8, freeze ? 0x9ff4ff : 0xffcc66, "player", 0.3, { owner: p, freeze, scale: 1.1 + p.spread * 0.1 });
+      spawnBullet(o.x, o.y, o.z - 2, -120 * Math.sin(a), 0, -120 * Math.cos(a), dmg * 0.8, freeze ? 0x9ff4ff : 0xffcc66, "player", 0.3, { owner: p, freeze, scale: 1.1 + p.spread * 0.1 });
     }
   }
   p.wingmen.forEach((w, i) => {
-    if (i < p.wingCount && w.visible) spawnBullet(w.position.x, w.position.y, w.position.z - 1, 0, 0, -200, dmg * 0.7, 0x88ddff, "player", 0.3, { owner: p });
+    if (i < p.wingCount && w.visible) spawnBullet(w.position.x, w.position.y, w.position.z - 1, 0, 0, -115, dmg * 0.7, 0x88ddff, "player", 0.3, { owner: p });
   });
   if ((p.timers.mirror || 0) > 0) {
     p.mirrors.forEach((m) => {
       if (!m.visible) return;
-      for (const dx of [-0.4, 0.4]) spawnBullet(m.position.x + dx, m.position.y, m.position.z - 1.5, 0, 0, -210, dmg * 0.65, p.def.color, "player", 0.3, { owner: p, freeze });
+      for (const dx of [-0.4, 0.4]) spawnBullet(m.position.x + dx, m.position.y, m.position.z - 1.5, 0, 0, -120, dmg * 0.65, p.def.color, "player", 0.3, { owner: p, freeze });
     });
   }
   if (p.human) SFX.shoot();
@@ -881,8 +963,8 @@ function fireMain(p) {
 
 function firePlasma(p) {
   const o = p.mesh.position;
-  spawnBullet(o.x, o.y, o.z - 3, 0, 0, -150, 3.2 + p.power * 0.6, 0x7a5cff, "player", 1.3, { owner: p, plasma: true, pierce: true, hit: new Set() });
-  if (p.timers.mirror > 0) p.mirrors.forEach((m) => { if (m.visible) spawnBullet(m.position.x, m.position.y, m.position.z - 2, 0, 0, -150, 2.4, 0x7a5cff, "player", 1.1, { owner: p, plasma: true, pierce: true, hit: new Set() }); });
+  spawnBullet(o.x, o.y, o.z - 3, 0, 0, -80, 3.2 + p.power * 0.6, 0x7a5cff, "player", 1.3, { owner: p, plasma: true, pierce: true, hit: new Set() });
+  if (p.timers.mirror > 0) p.mirrors.forEach((m) => { if (m.visible) spawnBullet(m.position.x, m.position.y, m.position.z - 2, 0, 0, -80, 2.4, 0x7a5cff, "player", 1.1, { owner: p, plasma: true, pierce: true, hit: new Set() }); });
   SFX.plasma();
 }
 
@@ -894,7 +976,7 @@ function launchMissile(p) {
   mesh.position.z -= 1.5;
   mesh.position.y -= 0.2;
   scene.add(mesh);
-  missiles.push({ mesh, vel: new THREE.Vector3(rand(-8, 8), 4, -90), life: 3.5, dmg: 5 + p.missile * 2, target, radius: 0.4, owner: p });
+  missiles.push({ mesh, vel: new THREE.Vector3(rand(-12, 12), 0, -40), life: 3.5, dmg: 5 + p.missile * 2, target, radius: 0.4, owner: p });
   if (p.human) SFX.missile();
 }
 
@@ -941,7 +1023,7 @@ function chainLightning(p) {
 
 function spawnBlackHole(p) {
   const mesh = createBlackHole();
-  mesh.position.set(p.mesh.position.x * 0.6, clamp(p.mesh.position.y, 1, 10), scrollZ - 48);
+  mesh.position.set(p.mesh.position.x * 0.6, PY, FIELD.top * 0.55);
   scene.add(mesh);
   holes.push({ mesh, life: 3.6, max: 3.6, owner: p });
   SFX.blackhole();
@@ -955,13 +1037,13 @@ function useBomb(p) {
   const o = p.mesh.position;
   fx.explode(tmp.copy(o).add(new THREE.Vector3(0, 0, -20)), { color: 0xffe088, count: 80, speed: 40, life: 0.9, size: 0.6, big: true, cam: camera });
   for (let i = 0; i < 5; i++) {
-    fx.explode(new THREE.Vector3(rand(-12, 12), rand(0, 10), scrollZ - 30 - i * 25), { color: 0xffaa55, count: 36, speed: 28, life: 0.7, size: 0.4, big: true, cam: camera, debris: i % 2 === 0 });
+    fx.explode(new THREE.Vector3(rand(-0.7, 0.7) * XBOUND, PY, -8 + (FIELD.top + 8) * (i + 0.5) / 5), { color: 0xffaa55, count: 36, speed: 28, life: 0.7, size: 0.4, big: true, cam: camera, debris: i % 2 === 0 });
   }
   flashHit(0.4, "255,200,120");
   for (const b of ebullets) scene.remove(b.mesh);
   ebullets.length = 0;
   for (const e of enemies) {
-    if (e.mesh.position.z < scrollZ + 2 && e.mesh.position.z > scrollZ - 240) damageEnemy(e, 48, p);
+    if (e.mesh.position.z < FIELD.bottom && e.mesh.position.z > FIELD.top - 5) damageEnemy(e, 48, p);
   }
   if (boss && !boss.dead) damageEnemy(boss, 55, p);
   updateHud();
@@ -1002,7 +1084,8 @@ function spawnCoin(pos) {
   const mesh = createCoin();
   mesh.position.copy(pos);
   scene.add(mesh);
-  coins.push({ mesh, life: 12, vel: new THREE.Vector3(rand(-3, 3), rand(2, 6), rand(-2, 2)), radius: 0.7 });
+  mesh.position.y = PY;
+  coins.push({ mesh, life: 12, vel: new THREE.Vector3(rand(-4, 4), 0, rand(-7, -2)), radius: 0.7 });
 }
 
 const PICK_TPL = new Map();
@@ -1018,10 +1101,10 @@ function spawnPickup(type, pos) {
   if (halo) halo.material = halo.material.clone();
   mesh.position.copy(pos);
   mesh.position.x = clamp(mesh.position.x, -XBOUND, XBOUND);
-  mesh.position.y = clamp(mesh.position.y, YMIN + 0.5, YMAX - 0.5);
+  mesh.position.y = PY;
   scene.add(mesh);
   // 道具与玩家同步前进，只以缓慢速度靠近（旧版以 ~66 单位/秒迎面冲过，几乎不可能吃到）
-  const u = { mesh, type, life: 18, radius: 1.6, t: Math.random() * 6, aiWant: Math.random() < 0.3, dz: clamp(pos.z - scrollZ, -70, -14) };
+  const u = { mesh, type, life: 18, radius: 1.6, t: Math.random() * 6, aiWant: Math.random() < 0.3, dz: clamp(pos.z - scrollZ, FIELD.top + 3, -10) };
   pickups.push(u);
   lastPickupT = time;
   stats.pickSpawned++;
@@ -1070,7 +1153,7 @@ function reviveHuman(h, by) {
   h.invuln = 3;
   h.mesh.visible = true;
   const src = by ? by.mesh.position : anchor;
-  h.mesh.position.set(clamp(src.x + (h.id === "p1" ? -3 : 3), -XBOUND, XBOUND), src.y, scrollZ);
+  h.mesh.position.set(clamp(src.x + (h.id === "p1" ? -3 : 3), -XBOUND, XBOUND), PY, scrollZ + h.zOff);
   fx.explode(h.mesh.position, { color: 0xff5d8a, count: 40, speed: 14, size: 0.25 });
   SFX.revive();
 }
@@ -1080,14 +1163,14 @@ function spawnBoss() {
   // 保底：长时间没有道具时，直接空投一个
   if (time - lastPickupT > 14 && activePilots().length) {
     const a = anchor;
-    spawnPickup(weightedPickup(true), new THREE.Vector3(clamp(a.x + rand(-6, 6), -XBOUND, XBOUND), clamp(a.y + rand(-2, 3), YMIN + 1, YMAX - 1), scrollZ - 60));
+    spawnPickup(weightedPickup(true), new THREE.Vector3(clamp(a.x + rand(-6, 6), -XBOUND, XBOUND), PY, FIELD.top + 8));
   }
   if (boss) return;
   const makers = [null, createBossSkyCarrier, createBossLeviathan, createBossVolcano, createBossDreadnought, createBossCore];
   const mesh = compactModel(enrichBoss(level, makers[level]()));
   applyEnv(mesh, 0.45);
   const hp = [0, 240, 320, 400, 520, 720][level];
-  mesh.position.set(0, 5, scrollZ - 85);
+  mesh.position.set(0, PY, FIELD.top - 30);
   scene.add(mesh);
   boss = {
     mesh, hp, maxHp: hp, radius: mesh.userData.radius || 10,
@@ -1107,13 +1190,13 @@ function updateBoss(dt) {
   boss.t += dt;
   if (boss.invuln > 0) boss.invuln -= dt;
   const p = boss.mesh.position;
-  const targetZ = scrollZ - 70;
-  p.z = THREE.MathUtils.lerp(p.z, targetZ, 1 - Math.exp(-3 * dt));
+  // v6：首领停在屏幕上部，左右游弋
+  const targetZ = FIELD.top + Math.min(15, 5 + boss.radius * 0.9) + Math.sin(boss.t * 0.5) * 1.5;
+  p.z = THREE.MathUtils.lerp(p.z, targetZ, 1 - Math.exp(-1.6 * dt));
   const ph = boss.phase;
-  const sx = Math.sin(boss.t * (0.6 + ph * 0.25)) * (8 + ph * 2);
-  const sy = 4 + Math.sin(boss.t * 0.8) * 2.5;
-  p.x = THREE.MathUtils.lerp(p.x, sx, 1 - Math.exp(-1.4 * dt));
-  p.y = THREE.MathUtils.lerp(p.y, sy, 1 - Math.exp(-1.4 * dt));
+  const sx = Math.sin(boss.t * (0.45 + ph * 0.18)) * (7 + ph * 2) * Math.min(FIELD.xs, 1.8);
+  p.x = THREE.MathUtils.lerp(p.x, sx, 1 - Math.exp(-1.2 * dt));
+  p.y = PY;
 
   const core = boss.mesh.getObjectByName("core");
   if (core) core.rotation.y += dt * 1.2;
@@ -1156,45 +1239,54 @@ function updateBoss(dt) {
   $("bossHp").style.transform = `scaleX(${clamp(ratio, 0, 1)})`;
 }
 
+/* v6：所有敌弹都在战斗平面内（2D），速度按 EB_K 缩放 → 约 14~29 单位/秒，靠左右移动即可躲避 */
+const EB_K = 0.36;
 function bulletToward(from, dir, speed, color = 0xff8844) {
+  dir.y = 0;
+  if (dir.lengthSq() < 1e-6) dir.set(0, 0, 1);
   dir.normalize();
-  spawnBullet(from.x, from.y, from.z, dir.x * speed, dir.y * speed, dir.z * speed, 1, color, "enemy", 0.32);
+  spawnBullet(from.x, PY, from.z, dir.x * speed * EB_K, 0, dir.z * speed * EB_K, 1, color, "enemy", 0.32);
 }
 
 function fanShot(from, n, step, speed) {
-  const base = tmp2.subVectors(aimTarget(from), from).normalize();
-  const yaw = Math.atan2(base.x, -base.z);
+  const base = tmp2.subVectors(aimTarget(from), from);
+  base.y = 0;
+  const yaw = Math.atan2(base.x, base.z);
   for (let i = 0; i < n; i++) {
     const k = i - (n - 1) / 2;
     const a = yaw + k * step;
-    bulletToward(from, tmp.set(Math.sin(a), base.y * 0.4, -Math.cos(a)), speed);
+    bulletToward(from, tmp.set(Math.sin(a), 0, Math.cos(a)), speed);
   }
 }
 
 function aimedShot(from, speed, n = 1) {
   for (let i = 0; i < n; i++) {
-    const jitter = tmp2.copy(aimTarget(from)).add(new THREE.Vector3(rand(-2, 2), rand(-1, 1), 0));
-    bulletToward(from, tmp.subVectors(jitter, from), speed, 0xffaa66);
+    const jitter = tmp2.copy(aimTarget(from)).add(new THREE.Vector3(rand(-2.5, 2.5), 0, 0));
+    bulletToward(from, tmp.subVectors(jitter, from), speed * (0.82 + i * 0.05), 0xffaa66);
   }
 }
 
+// 环形弹：最多 16 发，并且总会留出一个缺口
 function circleShot(from, n, speed) {
+  n = Math.min(n, 16);
+  const gap = Math.floor(Math.random() * n);
   for (let i = 0; i < n; i++) {
-    const a = (i / n) * Math.PI * 2 + time;
-    bulletToward(from, tmp.set(Math.cos(a), Math.sin(a) * 0.4, Math.sin(a * 0.3) * 0.2 + 0.7), speed, 0xff66aa);
+    if ((i - gap + n) % n < 2) continue;
+    const a = (i / n) * Math.PI * 2 + time * 0.7;
+    bulletToward(from, tmp.set(Math.cos(a), 0, Math.sin(a)), speed * 0.9, 0xff66aa);
   }
 }
 
 function spiralShot(from, t, speed) {
   for (let i = 0; i < 4; i++) {
-    const a = t * 3 + i * (Math.PI / 2);
-    bulletToward(from, tmp.set(Math.cos(a), Math.sin(t) * 0.3, 0.8), speed, 0xddaaff);
+    const a = t * 2.2 + i * (Math.PI / 2);
+    bulletToward(from, tmp.set(Math.cos(a), 0, Math.sin(a) * 0.5 + 0.75), speed * 0.85, 0xddaaff);
   }
 }
 
 function diveBombs(from, n) {
   for (let i = 0; i < n; i++) {
-    spawnBullet(from.x + rand(-8, 8), from.y + 2, from.z, rand(-6, 6), -18, 28, 1, 0xff5522, "enemy", 0.4);
+    spawnBullet(from.x + rand(-8, 8) * Math.min(FIELD.xs, 1.6), PY, from.z + 2, rand(-2.5, 2.5), 0, rand(9, 12), 1, 0xff5522, "enemy", 0.4);
   }
 }
 
@@ -1221,10 +1313,11 @@ function freezeEnemy(e, t = 1.8) {
 let hitSndT = 0;
 function hitFeedback(e, dmg, owner) {
   e.lastHit = time;
-  if (time - (e.flashT || -1) > 0.06) {
+  const isBoss = e.type === "boss";
+  if (time - (e.flashT || -1) > (isBoss ? 0.2 : 0.06)) {
     e.flashT = time;
-    const r = Math.min(e.radius || 1, 7);
-    fx.sprite(e.mesh.position, { color: 0xffffff, size: r * 2.3, life: 0.085, grow: 1.08, opacity: e.type === "boss" ? 0.22 : 0.5 });
+    const r = Math.min(e.radius || 1, isBoss ? 4 : 7);
+    fx.sprite(e.mesh.position, { color: 0xffffff, size: r * 2.3, life: 0.085, grow: 1.08, opacity: isBoss ? 0.12 : 0.5 });
   }
   if (owner && owner.human) {
     e.dmgAcc = (e.dmgAcc || 0) + dmg;
@@ -1244,7 +1337,7 @@ function dmgNumber(pos, v, r) {
   const n = Math.max(1, Math.round(v * 10));
   d.el.textContent = n;
   d.el.className = n >= 40 ? "crit" : "";
-  d.p.copy(pos); d.p.y += r * 0.9; d.p.x += rand(-0.6, 0.6);
+  d.p.copy(pos); d.p.y = PY + 1; d.p.z -= Math.min(r, 6) * 0.9; d.p.x += rand(-0.6, 0.6);
   d.t = 0; d.on = true;
 }
 const _dn = new THREE.Vector3();
@@ -1256,7 +1349,6 @@ function updateDmgNumbers(dt) {
     if (!d.on) continue;
     d.t += dt / 0.7;
     if (d.t >= 1 || state !== "play") { d.on = false; d.el.style.opacity = "0"; continue; }
-    d.p.z -= forward * dt; // 随画面前移，保持在敌机上方
     _dn.copy(d.p).project(camera);
     const x = (_dn.x * 0.5 + 0.5) * w, y = (-_dn.y * 0.5 + 0.5) * h - d.t * 34;
     d.el.style.transform = `translate(${x | 0}px, ${y | 0}px) translate(-50%, -50%) scale(${(1.25 - d.t * 0.35).toFixed(2)})`;
@@ -1282,10 +1374,10 @@ function drawHpBars() {
     const dist = camera.position.distanceTo(p);
     const W = clamp(e.radius * 1.5, 1.6, 3.6) * clamp(dist / 30, 1, 1.5), H = clamp(dist * 0.009, 0.18, 0.55);
     const fade = clamp((3 - (time - e.lastHit)) / 0.5, 0, 1);
-    const y = p.y + Math.max(1.4, e.radius * 1.15) + H;
-    hpBatchBg.push(p.x, y, p.z, W + H * 0.6, H * 1.6, _hc2, 0.8 * fade);
+    const y = PY + 1, bz = p.z - (Math.max(1.4, e.radius * 1.1) + H * 2);
+    hpBatchBg.push(p.x, y, bz, W + H * 0.6, H * 1.6, _hc2, 0.8 * fade);
     _hc.setRGB(r < 0.5 ? 1 : 2 - r * 2, r < 0.5 ? r * 2 : 1, 0.25).convertSRGBToLinear();
-    hpBatchFg.push(p.x - (1 - r) * W / 2, y, p.z, W * r, H, _hc, 0.95 * fade);
+    hpBatchFg.push(p.x - (1 - r) * W / 2, y, bz, W * r, H, _hc, 0.95 * fade);
   }
   hpBatchBg.end(); hpBatchFg.end();
 }
@@ -1400,8 +1492,8 @@ function respawnAI(p) {
   p.mesh.visible = true;
   const lead = aliveHumans()[0];
   const x = lead ? lead.mesh.position.x + (p.id === "ai1" ? -6 : 6) : 0;
-  p.mesh.position.set(clamp(x, -XBOUND, XBOUND), YMIN, scrollZ + 8);
-  p.vx = 0; p.vy = 12;
+  p.mesh.position.set(clamp(x, -XBOUND, XBOUND), PY, scrollZ + p.zOff);
+  p.vx = 0; p.vy = 0;
   showToast(`${p.def.name} 归队！`, p.def.color);
   SFX.revive();
 }
@@ -1702,72 +1794,72 @@ function padAxes(id) {
   const gp = padState[id];
   if (!gp) return [0, 0, false];
   const dz = (v) => (Math.abs(v) < 0.18 ? 0 : v);
-  let x = dz(gp.axes[0] || 0), y = -dz(gp.axes[1] || 0);
+  let x = dz(gp.axes[0] || 0);
   const b = (i) => !!(gp.buttons[i] && gp.buttons[i].pressed);
-  if (b(14)) x = -1; if (b(15)) x = 1; if (b(12)) y = 1; if (b(13)) y = -1;
-  return [x, y, b(0)];
+  if (b(14)) x = -1; if (b(15)) x = 1;
+  return [x, 0, b(0)]; // v6：只取左摇杆 X / 十字键左右
 }
 
 /* ---------------- pilot motion ---------------- */
+/* v6：只有左右控制。单人：A/D 或 ←/→；双人：P1 = A/D + 空格/J，P2 = ←/→ + Enter/小键盘0。
+   W/S/↑/↓ 不再起作用，战机始终固定在屏幕底部约 15% 的一行上。 */
 function humanInput(p) {
-  let ax = 0, ay = 0, fire = false;
+  let ax = 0, fire = false;
   const k = (c) => keys.has(c);
   const coop = mode.players === 2;
   if (p.id === "p1") {
     if (k("KeyA") || (!coop && k("ArrowLeft"))) ax -= 1;
     if (k("KeyD") || (!coop && k("ArrowRight"))) ax += 1;
-    if (k("KeyS") || (!coop && k("ArrowDown"))) ay -= 1;
-    if (k("KeyW") || (!coop && k("ArrowUp"))) ay += 1;
-    fire = k("Space");
+    fire = k("Space") || k("KeyJ") || (!coop && P2_FIRE.some(k));
   } else {
     if (k("ArrowLeft")) ax -= 1;
     if (k("ArrowRight")) ax += 1;
-    if (k("ArrowDown")) ay -= 1;
-    if (k("ArrowUp")) ay += 1;
     fire = P2_FIRE.some(k);
   }
-  const [gx, gy, gf] = padAxes(p.id);
-  ax = clamp(ax + gx, -1, 1); ay = clamp(ay + gy, -1, 1);
-  return [ax, ay, fire || gf];
+  const [gx, , gf] = padAxes(p.id);
+  ax = clamp(ax + gx, -1, 1);
+  return [ax, 0, fire || gf];
 }
 
+const _pv2 = new THREE.Vector2();
 function steerHuman(p, dt) {
-  const [ax, ay, fire] = humanInput(p);
-  p.focus = fire;
-  const acc = 70 * (p.craft?.speed || 1);
+  const [ax, , fire] = humanInput(p);
+  p.focus = fire; // 按住开火键 = 集中火力（自动射击始终开启）
+  const k = Math.min(FIELD.xs, 2.2);
+  const acc = 82 * k * (p.craft?.speed || 1);
   p.vx += ax * acc * dt;
-  p.vy += ay * acc * dt;
   p.vx *= Math.pow(0.08, dt);
-  p.vy *= Math.pow(0.08, dt);
-  if (!ax) p.vx *= Math.pow(0.02, dt);
-  if (!ay) p.vy *= Math.pow(0.02, dt);
+  if (!ax) p.vx *= Math.exp(-16 * dt);                                  // 松手后迅速停稳（不打滑）
+  else if (Math.sign(ax) !== Math.sign(p.vx)) p.vx *= Math.exp(-12 * dt); // 反向时额外制动，转向利落
+  p.vy = 0;
   const pos = p.mesh.position;
   const usePointer = p.id === "p1" && pointerActive && (state === "play" || state === "intro");
-  let tx = p.vx, ty = p.vy;
+  let tx = p.vx;
   if (usePointer) {
-    playPlane.setFromNormalAndCoplanarPoint(tmp.set(0, 0, 1), pos);
-    raycaster.setFromCamera(pointer, camera);
+    // 鼠标/触摸：只取横向位置，手指 x 直接映射为战机 x
+    playPlane.set(tmp.set(0, 1, 0), -PY);
+    raycaster.setFromCamera(_pv2.set(pointer.x, FIELD.ndcY), camera);
     if (raycaster.ray.intersectPlane(playPlane, hitPoint)) {
-      want.set(hitPoint.x, hitPoint.y + 1.6, pos.z);
-      pos.x = lerp(pos.x, want.x, 1 - Math.exp(-10 * dt));
-      pos.y = lerp(pos.y, want.y, 1 - Math.exp(-10 * dt));
-      tx = want.x - pos.x; ty = want.y - pos.y;
+      const nx = lerp(pos.x, clamp(hitPoint.x, -XBOUND, XBOUND), 1 - Math.exp(-14 * dt));
+      tx = (nx - pos.x) / Math.max(dt, 1e-3);
+      pos.x = nx;
+      p.vx = lerp(p.vx, tx, 0.5);
     }
   } else {
     pos.x += p.vx * dt;
-    pos.y += p.vy * dt;
   }
-  pos.x = clamp(pos.x, -XBOUND, XBOUND);
-  pos.y = clamp(pos.y, YMIN, YMAX);
+  if (pos.x < -XBOUND || pos.x > XBOUND) { pos.x = clamp(pos.x, -XBOUND, XBOUND); p.vx = 0; }
+  pos.y = PY;
   pos.z = scrollZ + p.zOff;
-  orient(p, tx, ty, dt);
+  orient(p, tx / k, 0, dt);
 }
 
 function orient(p, tx, ty, dt) {
-  p.bank = lerp(p.bank, -clamp(tx * 0.08, -0.65, 0.65), 1 - Math.exp(-8 * dt));
-  p.pitch = lerp(p.pitch, clamp(ty * 0.05, -0.4, 0.4), 1 - Math.exp(-8 * dt));
+  // 侧移时压坡度（横滚）展示 3D 机体
+  p.bank = lerp(p.bank, -clamp(tx * 0.045, -0.75, 0.75), 1 - Math.exp(-8 * dt));
+  p.pitch = 0;
   p.mesh.rotation.z = p.bank;
-  p.mesh.rotation.x = p.pitch;
+  p.mesh.rotation.x = 0;
 }
 
 /** AI 队友：威胁预测规避 + 目标评分 + 平滑转向（加速度限制，无抖动） */
@@ -1786,7 +1878,7 @@ function steerAI(p, dt) {
       const q = e.mesh.position;
       const dz = scrollZ - q.z;
       if (dz < 6 || dz > 175) continue;
-      let s = -(Math.abs(q.x - pos.x) * 1.0 + Math.abs(q.y - pos.y) * 0.6 + dz * 0.22);
+      let s = -(Math.abs(q.x - pos.x) * 1.0 + dz * 0.22);
       if (e.fire) s += 10;
       if (e.type === "gunship") s += 16;
       if (e.type === "boss") s += 45;
@@ -1808,78 +1900,66 @@ function steerAI(p, dt) {
       gd = d; ai.goal = u;
     }
   }
-  // 1) 期望位置：编队 → 目标 → 道具
+  // 1) 期望横向位置：编队 → 目标 → 道具（v6：AI 也只做左右移动）
   const leaders = aliveHumans();
   const lead = leaders.length ? leaders[0].mesh.position : anchor;
-  let gx = lead.x + slot * 6.5, gy = lead.y + 0.6 + Math.sin(time * 0.6 + ai.wob) * 0.8;
+  const XK = Math.min(FIELD.xs, 2);
+  let gx = lead.x + slot * 7 * Math.min(FIELD.xs, 1.5);
   if (ai.target) {
     const q = ai.target.mesh.position;
-    if (ai.target.type === "boss") { gx = q.x + slot * 5 + Math.sin(time * 0.5 + ai.wob) * 3; gy = clamp(q.y - 1, YMIN + 1, YMAX - 2); }
-    else { gx = lerp(gx, q.x, 0.8); gy = lerp(gy, clamp(q.y, YMIN + 1, YMAX - 1), 0.65); }
+    if (ai.target.type === "boss") gx = q.x + slot * 5 + Math.sin(time * 0.5 + ai.wob) * 3;
+    else gx = lerp(gx, q.x, 0.8);
   }
-  if (ai.goal && pickups.includes(ai.goal)) { gx = ai.goal.mesh.position.x; gy = ai.goal.mesh.position.y; }
+  if (ai.goal && pickups.includes(ai.goal)) gx = ai.goal.mesh.position.x;
   else ai.goal = null;
   // 与队友保持间距
   for (const o of activePilots()) {
     if (o === p) continue;
-    const dx = pos.x - o.mesh.position.x, dy = pos.y - o.mesh.position.y;
-    const d2 = dx * dx + dy * dy;
-    if (d2 < 12) { const d = Math.sqrt(d2) || 0.01; gx += (dx / d) * (3.5 - d) * 1.5; gy += (dy / d) * (3.5 - d) * 1.5; }
+    const dx = pos.x - o.mesh.position.x;
+    if (Math.abs(dx) < 3.6 && Math.abs(pos.z - o.mesh.position.z) < 4.5) gx += Math.sign(dx || slot) * (3.6 - Math.abs(dx)) * 1.5;
   }
   gx = clamp(gx, -XBOUND + 0.5, XBOUND - 0.5);
-  gy = clamp(gy, YMIN + 0.5, YMAX - 0.5);
 
-  // 2) 威胁预测：计算每颗敌弹的最近接近点
-  let ax = 0, ay = 0, danger = 0;
-  const pv = tmp.set(p.vx, p.vy, -forward);
+  // 2) 威胁预测（平面内）：只能左右闪避
+  let ax = 0, danger = 0;
   const consider = (q, vel, rad) => {
-    const rx = q.x - pos.x, ry = q.y - pos.y, rz = q.z - pos.z;
-    if (rz > 3 || rz < -90) return;
-    const vx = vel.x - pv.x, vy = vel.y - pv.y, vz = vel.z - pv.z;
-    const vv = vx * vx + vy * vy + vz * vz + 1e-6;
-    let t = -(rx * vx + ry * vy + rz * vz) / vv;
-    if (t < 0 || t > 0.9) return;
-    const cx = rx + vx * t, cy = ry + vy * t, cz = rz + vz * t;
-    const d = Math.sqrt(cx * cx + cy * cy + cz * cz);
-    const R = rad + 2.6;
+    const rx = q.x - pos.x, rz = q.z - pos.z;
+    if (rz > 3 || rz < -60) return;
+    const vx = vel.x - p.vx, vz = vel.z;
+    const vv = vx * vx + vz * vz + 1e-6;
+    const t = -(rx * vx + rz * vz) / vv;
+    if (t < 0 || t > 1.6) return;
+    const cx = rx + vx * t, cz = rz + vz * t;
+    const d = Math.hypot(cx, cz);
+    const R = rad + 2.4;
     if (d > R) return;
-    const w = ((R - d) / R) * (1 - t / 0.9) * 1.6;
-    let nx = -cx, ny = -cy;
-    const nl = Math.hypot(nx, ny);
-    if (nl < 0.05) { nx = pos.x > 0 ? -1 : 1; ny = pos.y > 5 ? -0.3 : 0.3; } else { nx /= nl; ny /= nl; }
-    ax += nx * w; ay += ny * w; danger += w;
+    const w = ((R - d) / R) * (1 - t / 1.6) * 1.6;
+    let nx = -cx;
+    if (Math.abs(nx) < 0.05) nx = pos.x > 0 ? -1 : 1;
+    ax += Math.sign(nx) * w; danger += w;
   };
   for (const b of ebullets) consider(b.mesh.position, b.vel, b.radius);
-  for (const e of enemies) if (!e.dead) consider(e.mesh.position, e.vel || tmp2.set(0, 0, 0), e.radius);
-  // 边界：若躲避方向被墙挡住则反向
+  for (const e of enemies) if (!e.dead && !e.ground) consider(e.mesh.position, e.vel || tmp2.set(0, 0, 0), e.radius);
   if (pos.x > XBOUND - 1.5 && ax > 0) ax = -Math.abs(ax) - 0.3;
   if (pos.x < -XBOUND + 1.5 && ax < 0) ax = Math.abs(ax) + 0.3;
-  if (pos.y > YMAX - 1 && ay > 0) ay = -Math.abs(ay);
-  if (pos.y < YMIN + 1 && ay < 0) ay = Math.abs(ay);
-  // 低通滤波 → 不抖动
   const f = 1 - Math.exp(-10 * dt);
   ai.ax = lerp(ai.ax, ax, f);
-  ai.ay = lerp(ai.ay, ay, f);
+  ai.ay = 0;
   ai.danger = lerp(ai.danger || 0, danger, f);
-
-  let dvx = clamp((gx - pos.x) * 2.4, -17, 17);
-  let dvy = clamp((gy - pos.y) * 2.4, -13, 13);
+  const vmax = 24 * XK;
+  let dvx = clamp((gx - pos.x) * 2.6, -vmax, vmax);
   if (ai.danger > 0.02) {
     const k = clamp(ai.danger * 1.6, 0, 1);
-    const l = Math.hypot(ai.ax, ai.ay) || 1;
-    dvx = lerp(dvx, (ai.ax / l) * 24, k);
-    dvy = lerp(dvy, (ai.ay / l) * 20, k);
+    dvx = lerp(dvx, Math.sign(ai.ax || 1) * vmax * 1.1, k);
   }
   // 3) 加速度受限的平滑转向
-  const maxA = 95 * dt;
-  let ddx = dvx - p.vx, ddy = dvy - p.vy;
-  const dl = Math.hypot(ddx, ddy);
-  if (dl > maxA) { ddx *= maxA / dl; ddy *= maxA / dl; }
-  p.vx += ddx; p.vy += ddy;
+  const maxA = 110 * XK * dt;
+  p.vx += clamp(dvx - p.vx, -maxA, maxA);
+  p.vy = 0;
   pos.x = clamp(pos.x + p.vx * dt, -XBOUND, XBOUND);
-  pos.y = clamp(pos.y + p.vy * dt, YMIN, YMAX);
-  pos.z = scrollZ + p.zOff + Math.sin(time * 0.9 + ai.wob) * 0.6;
-  orient(p, p.vx, p.vy, dt);
+  pos.y = PY;
+  pos.z = scrollZ + p.zOff + Math.sin(time * 0.9 + ai.wob) * 0.5;
+  orient(p, p.vx / XK, 0, dt);
   p.focus = !!(ai.target && ai.target.type === "boss");
   // 4) 战术：危急时投弹，大招择机释放
   if (state === "play") {
@@ -1918,9 +1998,9 @@ function updateVortices(p, dt) {
     const pos = v.mesh.geometry.attributes.position.array, col = v.mesh.geometry.attributes.color.array;
     for (let i = 0; i < VN; i++) {
       const q = v.pts[Math.min(i, v.pts.length - 1)];
-      const w = 0.03 + i * 0.012;
+      const w = 0.03 + i * 0.012, zt = q.z + i * 0.55;
       const c = v.k * Math.pow(1 - i / VN, 1.4) * 0.8;
-      pos.set([q.x, q.y + w, q.z, q.x, q.y - w, q.z], i * 6);
+      pos.set([q.x + w, q.y, zt, q.x - w, q.y, zt], i * 6);
       col.set([c, c, c * 1.05, c, c, c * 1.05], i * 6);
     }
     v.mesh.geometry.attributes.position.needsUpdate = true;
@@ -1984,7 +2064,7 @@ function animatePilot(p, dt) {
     for (const ex of (p.model?.userData.exhaust || [])) {
       tmp.set(ex[0], ex[1], ex[2] + 0.2);
       p.model.localToWorld(tmp);
-      if (Math.random() < (quality === "ultra" ? 0.9 : 0.5)) fx.spawn(tmp, p.def.color, 0.5, 0.18, 0.13, tmp2.set(rand(-0.4, 0.4), rand(-0.4, 0.4), 6));
+      if (Math.random() < (quality === "ultra" ? 0.9 : 0.5)) fx.spawn(tmp, p.def.color, 0.5, 0.2, 0.13, tmp2.set(rand(-0.4, 0.4), 0, 26));
     }
   }
   // 僚机
@@ -2003,7 +2083,7 @@ function animatePilot(p, dt) {
     g.visible = mir && m.visible;
     if (!g.visible) return;
     const side = i ? 1 : -1;
-    tmp.set(m.position.x + side * (4.6 + Math.sin(time * 2) * 0.6), m.position.y + Math.cos(time * 2 + i) * 0.5, m.position.z + 1);
+    tmp.set(m.position.x + side * (4.6 + Math.sin(time * 2) * 0.6), m.position.y, m.position.z + 1);
     g.position.lerp(tmp, 1 - Math.exp(-8 * dt));
     g.rotation.z = p.bank;
     g.children.forEach((c) => { if (c.material) c.material.opacity = 0.3 + Math.sin(time * 3 + i) * 0.06; });
@@ -2014,7 +2094,7 @@ function animatePilot(p, dt) {
     b.visible = bl;
     if (!bl) return;
     const a = time * 4.2 + (i / 4) * Math.PI * 2;
-    b.position.set(m.position.x + Math.cos(a) * 3.4, m.position.y + Math.sin(a) * 1.6, m.position.z + Math.sin(a) * 2.6);
+    b.position.set(m.position.x + Math.cos(a) * 3.6, m.position.y, m.position.z + Math.sin(a) * 3.6);
     b.rotation.y += dt * 22;
   });
 }
@@ -2080,12 +2160,12 @@ function updateWeapons(p, dt, wdt) {
     const n = quality === "low" ? 2 : 5;
     for (let i = 0; i < n; i++) {
       tmp.set(origin.x + rand(-0.3, 0.3), origin.y + rand(-0.2, 0.2), origin.z - 2.4);
-      const m = fx.spawn(tmp, pick([0xff6a1a, 0xffb347, 0xffe08a, 0xff3a10]), 0, rand(0.22, 0.34), rand(0.35, 0.7), tmp2.set(rand(-7, 7), rand(-5, 5), -forward - rand(50, 70)));
+      const m = fx.spawn(tmp, pick([0xff6a1a, 0xffb347, 0xffe08a, 0xff3a10]), 0, rand(0.22, 0.34), rand(0.35, 0.7), tmp2.set(rand(-7, 7), rand(-5, 5), -rand(40, 55)));
       m.userData.grav = -6;
     }
     if (quality !== "low") for (let i = 0; i < 2; i++) {
       tmp.set(origin.x + rand(-1.5, 1.5), origin.y + rand(-1, 1), origin.z - rand(4, 14));
-      const em = fx.spawn(tmp, pick([0xffd080, 0xffa040]), 0, rand(0.6, 1.1), rand(0.05, 0.09), tmp2.set(rand(-3, 3), rand(1, 4), -forward - rand(10, 25)));
+      const em = fx.spawn(tmp, pick([0xffd080, 0xffa040]), 0, rand(0.6, 1.1), rand(0.05, 0.09), tmp2.set(rand(-3, 3), rand(1, 4), -rand(10, 22)));
       em.userData.grav = -3;
     }
     for (const e of enemies) {
@@ -2185,7 +2265,7 @@ function updateBullets(dt) {
     _prev.copy(b.mesh.position);
     b.mesh.position.addScaledVector(b.vel, dt);
     if (!b.pooled) { b.mesh.lookAt(b.mesh.position.x + b.vel.x, b.mesh.position.y + b.vel.y, b.mesh.position.z + b.vel.z); b.mesh.rotation.z += dt * 8; }
-    if (b.life <= 0 || b.mesh.position.z < pz - 230) { scene.remove(b.mesh); bullets.splice(i, 1); continue; }
+    if (b.life <= 0 || b.mesh.position.z < FIELD.top - 14 || Math.abs(b.mesh.position.x) > FIELD.xt + 20) { if (!b.pooled) scene.remove(b.mesh); bullets.splice(i, 1); continue; }
     let hit = false;
     for (const e of enemies) {
       if (e.dead) continue;
@@ -2216,7 +2296,8 @@ function updateBullets(dt) {
     b.life -= dt;
     _prev.copy(b.mesh.position);
     b.mesh.position.addScaledVector(b.vel, dt);
-    if (b.life <= 0 || b.mesh.position.z > pz + 20) { scene.remove(b.mesh); ebullets.splice(i, 1); continue; }
+    const bp = b.mesh.position;
+    if (b.life <= 0 || bp.z > FIELD.bottom + 4 || bp.z < FIELD.top - 30 || Math.abs(bp.x) > FIELD.xt + 12) { scene.remove(b.mesh); ebullets.splice(i, 1); continue; }
     const nd = b.mesh.userData.needle;
     if (nd) {
       _ndc0.copy(b.mesh.position).project(camera);
@@ -2234,17 +2315,17 @@ function updateBullets(dt) {
     if (!gone) for (const h of holes) {
       const d = h.mesh.position.distanceTo(b.mesh.position);
       if (d < 7) { gone = true; break; }
-      if (d < 34) b.vel.lerp(tmp.subVectors(h.mesh.position, b.mesh.position).normalize().multiplyScalar(50), 1 - Math.exp(-3 * dt));
+      if (d < 30) b.vel.lerp(tmp.subVectors(h.mesh.position, b.mesh.position).normalize().multiplyScalar(22), 1 - Math.exp(-3 * dt));
     }
     if (!gone) for (const p of act) {
       // 判定核心小于机体外形（屏幕上显示的白色小点）
       const R = (p.human ? 0.62 : 0.8) + b.radius;
-      // 相对运动扫掠：玩家本帧沿 -Z 前进 forward*dt
-      const relPrev = tmp3.copy(_prev).sub(p.mesh.position); relPrev.z -= forward * dt;
-      const relNow = tmp2.copy(b.mesh.position).sub(p.mesh.position);
+      // 相对运动扫掠（v6：战斗坐标系静止，平面内 2D 判定）
+      const relPrev = tmp3.copy(_prev).sub(p.mesh.position); relPrev.y = 0;
+      const relNow = tmp2.copy(b.mesh.position).sub(p.mesh.position); relNow.y = 0;
       if (segDist(relPrev, relNow, ZERO3) < R) {
         if ((p.timers.reflect || 0) > 0) {
-          spawnBullet(b.mesh.position.x, b.mesh.position.y, b.mesh.position.z - 1, -b.vel.x * 0.5, -b.vel.y * 0.5, -Math.max(120, Math.abs(b.vel.z) * 2.5), 3 + p.power * 0.5, 0x5effa0, "player", 0.35, { owner: p });
+          spawnBullet(b.mesh.position.x, b.mesh.position.y, b.mesh.position.z - 1, -b.vel.x * 0.5, -b.vel.y * 0.5, -Math.max(70, Math.abs(b.vel.z) * 3), 3 + p.power * 0.5, 0x5effa0, "player", 0.35, { owner: p });
           fx.spark(b.mesh.position, 0x5effa0);
           SFX.reflect();
         } else hurtPilot(p);
@@ -2259,7 +2340,7 @@ function updateBullets(dt) {
     m.life -= dt;
     if (!m.target || m.target.dead) m.target = nearestEnemy(m.mesh.position);
     if (m.target && !m.target.dead) {
-      tmp.subVectors(m.target.mesh.position, m.mesh.position).normalize().multiplyScalar(130);
+      tmp.subVectors(m.target.mesh.position, m.mesh.position).normalize().multiplyScalar(70);
       m.vel.lerp(tmp, 1 - Math.exp(-5 * dt));
     }
     m.mesh.position.addScaledVector(m.vel, dt);
@@ -2267,7 +2348,7 @@ function updateBullets(dt) {
     if (quality !== "low") {
       fx.trail(m.mesh.position, 0xffcc88, 0.12);
       m.smokeT = (m.smokeT || 0) - dt;
-      if (m.smokeT <= 0) { m.smokeT = 0.035; fx.sprite(m.mesh.position, { color: 0xb8b8c0, size: 0.9, life: 0.7, grow: 2.6, smoke: true, opacity: 0.45, vel: tmp2.set(0, 0.6, -forward) }); }
+      if (m.smokeT <= 0) { m.smokeT = 0.035; fx.sprite(m.mesh.position, { color: 0xb8b8c0, size: 0.9, life: 0.7, grow: 2.6, smoke: true, opacity: 0.45, vel: tmp2.set(0, 0.6, 4) }); }
     } else if (Math.random() < 0.5) fx.trail(m.mesh.position, 0xffaa66, 0.14);
     let hit = false;
     const check = (e) => {
@@ -2287,7 +2368,7 @@ function updateHoles(dt) {
   for (let i = holes.length - 1; i >= 0; i--) {
     const h = holes[i];
     h.life -= dt;
-    h.mesh.position.z = scrollZ - 48;
+    h.mesh.position.z = FIELD.top * 0.55;
     const k = 1 - h.life / h.max;
     h.mesh.scale.setScalar(Math.min(1, k * 5) * (1 + Math.sin(time * 20) * 0.03));
     const d1 = h.mesh.getObjectByName("disk"), d2 = h.mesh.getObjectByName("disk2");
@@ -2302,7 +2383,7 @@ function updateHoles(dt) {
     for (const c of coins) if (c.mesh.position.distanceTo(h.mesh.position) < 30) c.mesh.position.lerp(h.mesh.position, 1 - Math.exp(-2 * dt));
     if (Math.random() < 0.8) {
       const a = Math.random() * Math.PI * 2;
-      tmp.set(Math.cos(a) * 12, Math.sin(a) * 6, 0).add(h.mesh.position);
+      tmp.set(Math.cos(a) * 12, 0, Math.sin(a) * 12).add(h.mesh.position);
       fx.spawn(tmp, pick([0x6a4cff, 0xffd0a0, 0x6a2aff]), 0, 0.4, 0.3, tmp2.subVectors(h.mesh.position, tmp).multiplyScalar(2.5));
     }
     if (h.life <= 0) {
@@ -2385,12 +2466,12 @@ function makeHitDot() {
 
 function enemyFire(e, tp) {
   const pos = e.mesh.position;
-  const muzzle = e.ground ? tmp3.copy(pos).add(tmp2.set(0, 0.4, 0)) : pos;
+  const muzzle = pos;
   const aim = aimTarget(muzzle);
   const sp = 38 + level * 3;
   tmp.subVectors(aim, muzzle);
   if (e.shot === "bomb") {
-    for (let i = 0; i < 4; i++) spawnBullet(pos.x + rand(-3, 3), pos.y - 0.6, pos.z + 1, rand(-4, 4), -9, 30, 1, 0xff8a3a, "enemy", 0.38);
+    for (let i = 0; i < 3; i++) spawnBullet(pos.x + (i - 1) * 2.6, PY, pos.z + 1, (i - 1) * 1.2, 0, 10, 1, 0xff8a3a, "enemy", 0.38);
     bulletToward(muzzle, tmp, sp * 0.9, 0xffaa55);
   } else if (e.shot === "burst") {
     bulletToward(muzzle, tmp, sp, 0xffb055);
@@ -2399,7 +2480,7 @@ function enemyFire(e, tp) {
   } else if (e.shot === "twin") {
     for (const dx of [-0.6, 0.6]) bulletToward(tmp3.copy(muzzle).add(tmp2.set(dx, 0, 0)), tmp.subVectors(aim, muzzle), sp * 0.95, 0xff7a3a);
   } else if (e.shot === "ring") {
-    for (let i = 0; i < 6; i++) { const a = (i / 6) * Math.PI * 2 + e.t; bulletToward(muzzle, tmp.set(Math.cos(a) * 0.35, Math.sin(a) * 0.25, 1), sp * 0.8, 0xd08aff); }
+    for (let i = 0; i < 6; i++) { const a = (i / 6) * Math.PI * 2 + e.t; bulletToward(muzzle, tmp.set(Math.cos(a), 0, Math.sin(a)), sp * 0.8, 0xd08aff); }
   } else {
     bulletToward(muzzle, tmp, sp, 0xff6644);
     if (e.shot === "fan") fanShot(muzzle, 3, 0.18, 36);
@@ -2407,9 +2488,8 @@ function enemyFire(e, tp) {
 }
 
 function updateEnemies(dt) {
-  const S = forward;
   const act = state === "play" ? activePilots() : [];
-  const gz = world.group.position.z;
+  const gs = groundScale();
   for (let i = enemies.length - 1; i >= 0; i--) {
     const e = enemies[i];
     if (e.dead) { enemies.splice(i, 1); continue; }
@@ -2423,54 +2503,59 @@ function updateEnemies(dt) {
     e.t += edt;
     const pos = e.mesh.position;
     const ud = e.mesh.userData;
+    e.vel.y = 0;
+    // v6：战斗坐标系静止，敌机自上而下/横向移动（速度约 7~20 单位/秒）
     if (e.ai === "sine") {
       pos.x += Math.cos(e.t * 2 + e.phase) * e.amp * edt;
       pos.z += e.vel.z * edt;
     } else if (e.ai === "hold") {
-      pos.z += (-S + 6) * (e.frozen > 0 ? 0 : dt);
+      if (pos.z < e.holdZ) pos.z += Math.max(5, e.vel.z) * edt * clamp((e.holdZ - pos.z) / 6 + 0.25, 0.25, 1);
+      else pos.z += 0.4 * edt;
       pos.x += Math.sin(e.t * 1.2 + e.phase) * 3 * edt;
-      e.hold -= edt;
-      if (e.hold < 0) e.ai = "straight";
+      if (pos.z > e.holdZ - 3) e.hold -= edt;
+      if (e.hold < 0) { e.ai = "straight"; e.vel.set(0, 0, 9); }
     } else if (e.ai === "hover") {
-      // 武装直升机：冲到玩家前方 ~46 处悬停扫射，随后爬升离场
-      const want = scrollZ - 46;
+      // 武装直升机：进入屏幕上部悬停、追踪玩家横向位置扫射，随后侧向离场
+      const want = e.holdZ;
       if (pos.z < want - 2) pos.z += e.vel.z * edt;
-      else { pos.z += -S * (e.frozen > 0 ? 0 : dt); pos.z = lerp(pos.z, want, 1 - Math.exp(-1.5 * edt)); }
-      pos.x = lerp(pos.x, clamp(tp.x + Math.sin(e.t * 0.9 + e.phase) * 9, -15, 15), 1 - Math.exp(-0.8 * edt));
-      pos.y = lerp(pos.y, clamp(tp.y + 3 + Math.sin(e.t * 0.7 + e.phase) * 2, 1, 12), 1 - Math.exp(-0.8 * edt));
+      else pos.z = lerp(pos.z, want, 1 - Math.exp(-1.5 * edt));
+      pos.x = lerp(pos.x, clamp(tp.x + Math.sin(e.t * 0.9 + e.phase) * 9, -XBOUND, XBOUND), 1 - Math.exp(-0.7 * edt));
       e.hold -= edt;
-      if (e.hold < 0) { e.ai = "straight"; e.vel.set(Math.sign(pos.x || 1) * 10, 8, 24); }
+      if (e.hold < 0) { e.ai = "straight"; e.vel.set(Math.sign(pos.x || 1) * 12, 0, -3); }
     } else if (e.ai === "dive") {
-      tmp.subVectors(tp, pos).normalize().multiplyScalar(46);
-      e.vel.lerp(tmp, 1 - Math.exp(-1.5 * edt));
+      // 俯冲：锁定玩家横向位置冲下来，越过一定高度后不再转向（可被横移躲开）
+      if (!e.locked && pos.z < tp.z - 16) {
+        tmp.subVectors(tp, pos); tmp.y = 0; tmp.normalize().multiplyScalar(19);
+        e.vel.lerp(tmp, 1 - Math.exp(-1.1 * edt));
+      } else e.locked = true;
+      if (e.vel.z < 6) e.vel.z = lerp(e.vel.z, 9, edt);
       pos.addScaledVector(e.vel, edt);
     } else if (e.ai === "aim") {
-      tmp.subVectors(tp, pos).normalize();
-      e.vel.x = lerp(e.vel.x, tmp.x * 22, edt);
-      e.vel.y = lerp(e.vel.y, tmp.y * 16, edt);
+      const dxp = tp.x - pos.x;
+      e.vel.x = lerp(e.vel.x, Math.sign(dxp) * Math.min(12, Math.abs(dxp) * 1.4), edt);
+      e.vel.z = lerp(e.vel.z, 5, edt * 0.5);
       pos.addScaledVector(e.vel, edt);
     } else if (e.ai === "weave") {
       pos.x += Math.cos(e.t * 2.4 + e.phase) * e.amp * edt;
-      pos.y += Math.sin(e.t * 1.7 + e.phase) * 3 * edt;
       pos.z += e.vel.z * edt;
     } else if (e.ai === "glide") {
       pos.x += Math.cos(e.t * 0.9 + e.phase) * e.amp * edt;
-      pos.y += Math.sin(e.t * 1.3 + e.phase) * 1.5 * edt;
       pos.z += e.vel.z * edt;
     } else if (e.ai === "ground") {
-      pos.z = e.localZ + gz;
+      // 随地表一起卷动（地面卷动速度投影到战斗平面）
+      pos.z += (forward * (1 - world.k) / gs) * dt;
     } else if (e.ai === "turret") {
       if (!(e.frozen > 0)) e.mesh.lookAt(tp);
     } else {
       pos.addScaledVector(e.vel, edt);
     }
     if (e.ground) {
+      placeGroundModel(e, gs);
       if (ud.gun && !(e.frozen > 0)) ud.gun.lookAt(tp);
     } else if (e.ai !== "turret" && !(e.frozen > 0)) {
       const vx = e.ai === "weave" || e.ai === "glide" || e.ai === "sine" ? Math.cos(e.t * 2 + (e.phase || 0)) * (e.amp || 4) : e.vel.x;
-      e.mesh.lookAt(pos.x + vx * 0.6, pos.y + e.vel.y * 0.6, pos.z + Math.max(8, e.vel.z));
+      e.mesh.lookAt(pos.x + vx * 0.6, pos.y, pos.z + Math.max(8, e.vel.z));
       if (e.ai === "weave") e.mesh.rotateZ(Math.sin(e.t * 2.4 + e.phase) * 0.6);
-      else if (e.ai === "hover") e.mesh.rotateX(-0.12);
     }
     // 旋翼 / 灯环 / 扇翼动画
     if (ud.spin) for (const sp of ud.spin) sp.o.rotation[sp.ax] += sp.v * edt;
@@ -2483,21 +2568,19 @@ function updateEnemies(dt) {
         e.smokeT = hr < 0.35 ? 0.06 : 0.12;
         const r = e.radius;
         tmp.set(pos.x + rand(-0.4, 0.4) * r, pos.y + rand(0, 0.4) * r, pos.z);
-        fx.sprite(tmp, { color: hr < 0.35 ? 0x3a3430 : 0x6a6660, size: 0.8 + r * 0.5, life: 0.9, grow: 2.2, smoke: true, opacity: 0.5, vel: tmp2.set(rand(-0.5, 0.5), 1.4, -forward * 0.9) });
-        if (hr < 0.4) fx.sprite(tmp, { color: pick([0xff8a2a, 0xffb040]), size: 0.5 + r * 0.35, life: 0.25, grow: 1.5, opacity: 0.7, vel: tmp2.set(0, 0.6, -forward * 0.95) });
+        fx.sprite(tmp, { color: hr < 0.35 ? 0x3a3430 : 0x6a6660, size: 0.8 + r * 0.5, life: 0.9, grow: 2.2, smoke: true, opacity: 0.5, vel: tmp2.set(rand(-0.5, 0.5), 1.4, 7) });
+        if (hr < 0.4) fx.sprite(tmp, { color: pick([0xff8a2a, 0xffb040]), size: 0.5 + r * 0.35, life: 0.25, grow: 1.5, opacity: 0.7, vel: tmp2.set(0, 0.6, 6) });
       }
     }
-    if (!e.ground) {
-      pos.x = clamp(pos.x, -20, 20);
-      pos.y = clamp(pos.y, YMIN - 1, YMAX + 2);
-    }
+    if (!e.ground) pos.x = clamp(pos.x, -FIELD.xt - 30, FIELD.xt + 30);
+    pos.y = PY;
 
     if (e.fire && state === "play" && !(e.frozen > 0)) {
       e.fireCd -= dt;
       if (e.tele > 0) {
         e.tele -= dt;
         if (e.tele <= 0) { enemyFire(e, tp); e.fireCd = e.fire * (0.85 + Math.random() * 0.3); }
-      } else if (e.fireCd <= 0 && pos.distanceTo(tp) < 160 && pos.z < scrollZ - 8) {
+      } else if (e.fireCd <= 0 && pos.z > FIELD.top + 3 && pos.z < tp.z - 10 && Math.abs(pos.x) < FIELD.xt) {
         if (ELITE.has(e.type) && e.shot !== "aim") {
           e.tele = 0.5;
           telegraph(pos, aimTarget(pos), 0.5, e.shot === "fan" ? 0.2 : 0);
@@ -2508,14 +2591,14 @@ function updateEnemies(dt) {
       }
     }
     for (const p of act) {
-      if (e.dead) break;
+      if (e.dead || e.ground) break; // 地面/海面单位在下方，不会与战机相撞
       if (pos.distanceTo(p.mesh.position) < e.radius + 1.1) {
         if ((p.timers.star || 0) > 0) { damageEnemy(e, 80, p); continue; }
         damageEnemy(e, 4, p);
         hurtPilot(p);
       }
     }
-    if (pos.z > scrollZ + 25 || pos.distanceTo(anchor) > 500) {
+    if (pos.z > FIELD.bottom + 8 || pos.z < FIELD.top - 140 || Math.abs(pos.x) > FIELD.xt + 28) {
       scene.remove(e.mesh); enemies.splice(i, 1);
     }
   }
@@ -2528,9 +2611,10 @@ function updateLoot(dt) {
     const c = coins[i];
     c.life -= dt;
     c.mesh.rotation.y += dt * 4;
-    c.vel.y -= 4 * dt;
+    c.vel.z += 9 * dt; // 金币向屏幕下方（玩家行）飘落
+    c.vel.x *= 0.96;
     c.mesh.position.addScaledVector(c.vel, dt);
-    c.vel.multiplyScalar(0.96);
+    c.mesh.position.y = PY;
     let near = null, nd = 1e9;
     for (const p of act) {
       const d = c.mesh.position.distanceTo(p.mesh.position);
@@ -2538,16 +2622,16 @@ function updateLoot(dt) {
       const eff = mag ? d * 0.3 : d;
       if (eff < nd) { nd = eff; near = { p, d, mag }; }
     }
-    if (near && near.d < (near.mag ? 30 : 2.4)) {
+    if (near && near.d < (near.mag ? 30 : 5)) {
       tmp.subVectors(near.p.mesh.position, c.mesh.position).normalize().multiplyScalar(near.mag ? 55 : 18);
       c.mesh.position.addScaledVector(tmp, dt);
     }
-    if (near && near.d < 1.7) {
+    if (near && near.d < 2.0) {
       team.coins += 1;
       addScore(near.p, 10);
       SFX.coin();
       scene.remove(c.mesh); coins.splice(i, 1);
-    } else if (c.life <= 0) { scene.remove(c.mesh); coins.splice(i, 1); }
+    } else if (c.life <= 0 || c.mesh.position.z > FIELD.bottom + 2) { scene.remove(c.mesh); coins.splice(i, 1); }
   }
   const lead = aliveHumans()[0] || act[0];
   for (let i = pickups.length - 1; i >= 0; i--) {
@@ -2559,27 +2643,23 @@ function updateLoot(dt) {
     if (ring) ring.rotation.x = Math.PI / 2 + Math.sin(u.t * 1.6) * 0.5;
     const halo = u.mesh.getObjectByName("halo");
     if (halo) halo.material.opacity = (0.42 + Math.sin(u.t * 2.0) * 0.12) * Math.min(1, u.life / 2.5);
-    // 与镜头同步：保持在玩家前方，缓慢漂近（约 9 单位/秒），并向玩家所在高度/横向缓慢靠拢
-    u.dz += (7 + Math.max(0, -u.dz - 20) * 0.3) * dt;
+    // v6：道具向玩家行缓慢下落（约 6.5 单位/秒），横向轻微向玩家靠拢，接近后磁吸
+    u.dz += 6.5 * dt;
     u.mesh.position.z = scrollZ + u.dz;
-    if (lead) {
-      u.mesh.position.x = lerp(u.mesh.position.x, clamp(lead.mesh.position.x * 0.5 + u.mesh.position.x * 0.5, -XBOUND, XBOUND), 1 - Math.exp(-0.35 * dt));
-      u.mesh.position.y = lerp(u.mesh.position.y, clamp(lead.mesh.position.y, YMIN + 1, YMAX - 1), 1 - Math.exp(-0.5 * dt));
-    }
-    u.mesh.position.y += Math.sin(u.t * 2.2) * 0.35 * dt;
+    if (lead) u.mesh.position.x = lerp(u.mesh.position.x, clamp(lead.mesh.position.x * 0.4 + u.mesh.position.x * 0.6, -XBOUND, XBOUND), 1 - Math.exp(-0.3 * dt));
+    u.mesh.position.y = PY + 0.3 + Math.sin(u.t * 2.2) * 0.25;
     if (u.life < 2.5) { const k = Math.max(0, u.life / 2.5); u.mesh.scale.setScalar(1.6 * (0.6 + 0.4 * k)); }
     let taker = null;
     for (const p of act) {
       if (!p.human && !u.aiWant && aliveHumans().length) continue;
       const pp = p.mesh.position;
-      const dx = u.mesh.position.x - pp.x, dy = u.mesh.position.y - pp.y, dzz = u.mesh.position.z - pp.z;
-      const dxy = Math.hypot(dx, dy);
-      const magR = (p.timers.magnet || 0) > 0 ? 26 : 8;
+      const dx = u.mesh.position.x - pp.x, dzz = u.mesh.position.z - pp.z;
+      const dxy = Math.abs(dx);
+      const magR = (p.timers.magnet || 0) > 0 ? 28 : 9;
       if (Math.hypot(dxy, dzz) < magR) {
         // 近距离磁吸
         const k = 1 - Math.exp(-((p.timers.magnet || 0) > 0 ? 4 : 3) * dt);
         u.mesh.position.x += (pp.x - u.mesh.position.x) * k;
-        u.mesh.position.y += (pp.y - u.mesh.position.y) * k;
         u.dz += (pp.z - u.mesh.position.z) * k;
       }
       if (dxy < 3.0 && Math.abs(dzz) < 3.2) { taker = p; break; }
@@ -2590,7 +2670,7 @@ function updateLoot(dt) {
       fx.explode(u.mesh.position, { color: PICKUP_STYLE[u.type]?.color || 0xffffff, count: 20, speed: 9, size: 0.16, debris: false });
       fx.ring?.(u.mesh.position, PICKUP_STYLE[u.type]?.color || 0xffffff);
       scene.remove(u.mesh); pickups.splice(i, 1);
-    } else if (u.life <= 0 || u.dz > 8) { scene.remove(u.mesh); pickups.splice(i, 1); stats.pickLost++; }
+    } else if (u.life <= 0 || u.dz > FIELD.bottom + 2) { scene.remove(u.mesh); pickups.splice(i, 1); stats.pickLost++; }
   }
 }
 
@@ -2600,7 +2680,7 @@ function updateProgress(dt) {
   if (supplyT <= 0) {
     supplyT = rand(22, 28);
     const side = Math.random() < 0.5 ? -1 : 1;
-    const e = spawnEnemy("supply", side * 8, rand(4, 9), scrollZ - 110, { ai: "glide", vz: -forward * 0.85, amp: 3.2 });
+    const e = spawnEnemy("supply", side * XBOUND * 0.5, PY, FIELD.top - 6, { ai: "glide", vz: 6.5, amp: 3.2 });
     if (e) stats.supply++;
     if (e) showToast("补给运输机出现 · 击落可获得补给箱！", 0xffc23a, "补");
   }
@@ -2610,18 +2690,17 @@ function updateProgress(dt) {
     launchWave(waveList[waveIndex]);
     waveIndex++;
   }
-  if (distance >= LEVELS[level - 1].length && !boss) spawnBoss();
+  if (distance >= levelLen() && !boss) spawnBoss();
 }
 
 function updateMenu(dt) {
-  scrollZ -= 28 * dt;
+  bgZ -= 20 * dt;
   const list = pilots.filter((p) => p.enabled);
   for (const p of list) {
     const off = FORMATION[p.id]() * 0.9;
-    const k = p.human ? 0 : 1;
-    p.mesh.position.set(Math.sin(time * 0.25) * 7 + off, 2.2 + Math.sin(time * 0.4 + off * 0.2) * 1.2 - k * 0.6, scrollZ + (p.human ? 0 : 3.5) + Math.abs(off) * 0.25);
+    p.mesh.position.set(Math.sin(time * 0.25) * 7 + off, PY, scrollZ + (p.zOff || 0));
     p.mesh.rotation.z = -Math.cos(time * 0.25) * 0.25;
-    p.mesh.rotation.x = 0.08;
+    p.mesh.rotation.x = 0;
     p.mesh.visible = true;
   }
 }
@@ -2636,20 +2715,9 @@ function updateAnchor() {
 }
 
 function updateCamera(dt) {
-  const p = anchor;
-  const back = state === "menu" ? 22 : 18 + (mode.players === 2 ? 1.5 : 0);
-  const up = state === "menu" ? 11 : 7.5;
-  const px = state === "menu" ? P.p1.mesh.position.x : p.x;
-  const py = state === "menu" ? P.p1.mesh.position.y : p.y;
-  camPos.set(px * 0.36, py * 0.3 + up, scrollZ + back);
-  camLook.set(px * 0.2, py * 0.22 + 2.2, scrollZ - 36);
-  // 平滑跟随：基准位置独立于震动偏移，避免抖动累积
-  camBase.lerp(camPos, 1 - Math.exp(-4 * dt));
-  if (state === "menu" || camBase.distanceTo(camPos) > 60) camBase.copy(camPos);
-  camLookS.lerp(camLook, 1 - Math.exp(-5 * dt));
-  if (state === "menu" || camLookS.distanceTo(camLook) > 60) camLookS.copy(camLook);
-  camera.position.copy(camBase);
-  camera.lookAt(camLookS);
+  // v6：固定俯视镜头（约 72° 下俯，无跟随、无滚转），屏幕上方 = 飞行方向
+  camera.position.set(0, PY + FIELD.H, FIELD.camZ);
+  camera.rotation.set(-THREE.MathUtils.degToRad(CAM_PITCH_DEG), 0, 0);
   fx.cameraOffset(camera);
 }
 
@@ -2692,6 +2760,18 @@ function updatePost(dt) {
   u.uHazeCount.value = n;
 }
 
+/* v6：把所有战斗单位压到同一个水平面上 → 碰撞全部是平面 2D 判定 */
+function flattenPlane() {
+  for (const e of enemies) { e.mesh.position.y = PY; if (e.vel) e.vel.y = 0; }
+  for (const b of bullets) { b.mesh.position.y = PY; b.vel.y = 0; }
+  for (const b of ebullets) { b.mesh.position.y = PY; b.vel.y = 0; }
+  for (const m of missiles) { m.mesh.position.y = PY; m.vel.y = 0; }
+  for (const c of coins) { c.mesh.position.y = PY; c.vel.y = 0; }
+  for (const h of holes) h.mesh.position.y = PY;
+  if (boss) boss.mesh.position.y = PY;
+  for (const p of pilots) if (p.enabled && p.state === "alive" && state !== "menu") p.mesh.position.y = PY;
+}
+
 /* ---------------- main tick ---------------- */
 let hudT = 0;
 function tick(dt) {
@@ -2712,7 +2792,7 @@ function tick(dt) {
     updateMenu(dt);
     anchor.set(P.p1.mesh.position.x, P.p1.mesh.position.y, scrollZ);
   } else if (state === "intro" || state === "play") {
-    scrollZ -= forward * (state === "play" ? wdt : dt);
+    bgZ -= forward * (state === "play" ? wdt : dt); // 只卷动背景
     if (state === "intro") {
       introT -= dt;
       if (introT <= 0) { $("levelIntro").classList.add("hidden"); state = "play"; }
@@ -2738,7 +2818,9 @@ function tick(dt) {
       updateLoot(dt);
       updateHoles(wdt);
     }
-    world.update(wdt, scrollZ, anchor.x, camera);
+    flattenPlane();
+    syncWorldRoot();
+    world.update(wdt, bgZ, 0, worldCam);
     fx.update(dt);
   }
   hudT -= dt;
@@ -2999,14 +3081,14 @@ function showcase(lv, opt = {}) {
   $("hud").classList.add("show");
   state = "play";
   for (const p of pilots) { p.invuln = 0; }
-  distance = LEVELS[lv - 1].length * 0.55;
+  distance = levelLen(lv) * 0.55;
   const pal = wavesOf(lv)[0]?.pal;
   const z = scrollZ;
   if (lv === 1) {
     launchWave({ form: "v", type: "scout", n: 5, pal });
     launchWave({ form: "heli", type: "heli", n: 2, pal });
-    spawnEnemy("bomber", 6, 8, z - 70, { pal, ai: "hold", hold: 8, vz: 6 });
-    spawnEnemy("interceptor", -8, 7, z - 90, { pal, ai: "straight", vz: 20 });
+    spawnEnemy("bomber", 0.35 * XBOUND, PY, FIELD.top - 4, { pal, ai: "hold", hold: 9, vz: 9, holdZ: FIELD.top + 13 });
+    spawnEnemy("interceptor", -0.45 * XBOUND, PY, FIELD.top - 8, { pal, ai: "straight", vz: 10 });
   } else if (lv === 2) {
     launchWave({ form: "ships", type: "ship", n: 2, pal });
     launchWave({ form: "line", type: "fighter", n: 3, pal });
@@ -3014,7 +3096,7 @@ function showcase(lv, opt = {}) {
   } else if (lv === 3) {
     launchWave({ form: "lavat", type: "lavaturret", n: 3, pal });
     launchWave({ form: "glide", type: "wyrm", n: 5, pal });
-    spawnEnemy("gunship", -5, 7, z - 60, { pal, ai: "hold", hold: 8, vz: 4 });
+    spawnEnemy("gunship", -0.3 * XBOUND, PY, FIELD.top - 4, { pal, ai: "hold", hold: 9, vz: 9, holdZ: FIELD.top + 15 });
   } else if (lv === 4) {
     launchWave({ form: "weave", type: "starbat", n: 6, pal });
     launchWave({ form: "line", type: "saucer", n: 4, pal });
@@ -3029,7 +3111,7 @@ function showcase(lv, opt = {}) {
   if (opt.pickups) {
     opt.pickups.forEach((t, i) => {
       const n = opt.pickups.length;
-      const u = spawnPickup(t, new THREE.Vector3((i - (n - 1) / 2) * 3.3, 6.5 + (i % 2) * 2.2, scrollZ - 16 - (i % 3) * 3)); u.aiWant = false;
+      const u = spawnPickup(t, new THREE.Vector3((i - (n - 1) / 2) * 3.3, PY, scrollZ - 18 - (i % 3) * 3)); u.aiWant = false;
     });
   }
   updateHud();
@@ -3151,7 +3233,8 @@ window.__FEIJI = {
   pickupTypes: PICKUP_TYPES,
   enemyTypes: ENEMY_TYPES,
   aircraft: AIRCRAFT.map((a) => a.id),
-  spawnEnemy: (t, x = 0, y = 5, dz = -60, ai = "hold") => spawnEnemy(t, x, y, scrollZ + dz, { ai, hold: 30, vz: 4 }),
+  spawnEnemy: (t, x = 0, y = PY, dz = -30, ai = "hold") => spawnEnemy(t, x, y, scrollZ + dz, { ai, hold: 30, vz: 8, holdZ: Math.max(scrollZ + dz, FIELD.top + 8) }),
+  field: FIELD, PY, get xbound() { return XBOUND; }, get bgZ() { return bgZ; },
   setCraft: (who, id) => { craft[who] = id; saveCraft(); configurePilots(); syncModeUi(); },
   openHangar, closeHangar,
   settings, setSetting: (k, v) => { settings[k] = v; saveSettings(); applySettings(); },

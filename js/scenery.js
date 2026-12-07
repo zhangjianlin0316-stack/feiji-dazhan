@@ -865,7 +865,8 @@ function billboardLayer(world, tex, { w, h, dist, x, y, par, color = 0xffffff, o
   m.renderOrder = -4;
   m.frustumCulled = false;
   world.group.add(m);
-  world.layers.push({ obj: m, dist, y, par, xOff: x });
+  // v6：俯视镜头下星云/星系平铺在战斗平面下方深处
+  world.layers.push({ obj: m, dist, y, par, xOff: x, td: { x: x * 0.32, y: -360 - Math.random() * 180, dz: -60 + (Math.random() - 0.5) * 260, flat: true, rot } });
   return m;
 }
 
@@ -956,6 +957,7 @@ export function decorateSpace(world, dense) {
   for (let i = 0; i < 5; i++) {
     const [a, b] = nb[i % 3];
     billboardLayer(world, nebulaTex(a, b, i), { w: rand(700, 1100), h: rand(500, 800), dist: rand(980, 1150), x: side(150, 650), y: rand(-80, 220), par: 0.02, opacity: 0.42, rot: rand(0, 3) });
+    if (i >= 2) world.layers[world.layers.length - 1].td = false; // v6：俯视下只保留 2 层星云（全屏叠加层太多会拖慢填充率）
   }
   billboardLayer(world, galaxyTex("200,180,255"), { w: 240, h: 240, dist: 1180, x: -380, y: 260, par: 0.01, opacity: 0.6, rot: 0.5 });
   billboardLayer(world, galaxyTex("255,210,170"), { w: 150, h: 150, dist: 1180, x: 460, y: 140, par: 0.01, opacity: 0.5, rot: -0.8 });
@@ -987,7 +989,8 @@ const L5M = () => ({
   window: new THREE.MeshStandardMaterial({ color: 0x0a1a1a, emissive: 0x6af0e0, emissiveIntensity: 0.55 }),
   pipe: new THREE.MeshStandardMaterial({ color: 0x4a5260, roughness: 0.45, metalness: 0.5 })
 });
-const FLOOR = -12, WALL = 18, TOP = 24;
+// v6：堑壕整体下沉到战斗平面以下（俯视时从上方看进堑壕），并加宽到接近整个战场
+const FLOOR = -36, WALL = 30, TOP = -6;
 
 function trenchSeg(mt, i, dense) {
   const mg = new Merger();
@@ -1028,9 +1031,9 @@ function trenchSeg(mt, i, dense) {
     for (let k = 0; k < Math.round(4 * dense) + 1; k++) {
       const x = s * rand(WALL + 12, 160), z = rand(-L / 2, L / 2);
       const t = Math.random();
-      if (t < 0.4) { const h = rand(8, 40); mg.add(BOX, mt.hullD, [x, TOP + h / 2, z], [0, 0, 0], [rand(6, 16), h, rand(6, 16)]); mg.add(BOX, mt.window, [x, TOP + h * 0.7, z], [0, 0, 0], [rand(6.2, 8), 0.6, rand(6.2, 8)]); }
-      else if (t < 0.7) mg.add(SPH, mt.hull, [x, TOP, z], [0, 0, 0], [rand(5, 12), rand(3, 7), rand(5, 12)]);
-      else { const h = rand(20, 60); mg.add(CYL6, mt.rib, [x, TOP + h / 2, z], [0, 0, 0], [0.5, h, 0.5]); mg.add(SPHLO, mt.conduitR, [x, TOP + h, z], [0, 0, 0], 0.9); }
+      if (t < 0.4) { const h = rand(2, 6.5); mg.add(BOX, mt.hullD, [x, TOP + h / 2, z], [0, 0, 0], [rand(6, 16), h, rand(6, 16)]); mg.add(BOX, mt.window, [x, TOP + h * 0.7, z], [0, 0, 0], [rand(6.2, 8), 0.6, rand(6.2, 8)]); }
+      else if (t < 0.7) mg.add(SPH, mt.hull, [x, TOP, z], [0, 0, 0], [rand(5, 12), rand(1.5, 3.5), rand(5, 12)]);
+      else { const h = rand(3, 7); mg.add(CYL6, mt.rib, [x, TOP + h / 2, z], [0, 0, 0], [0.5, h, 0.5]); mg.add(SPHLO, mt.conduitR, [x, TOP + h, z], [0, 0, 0], 0.9); }
     }
   }
   return mg.build({ cast: false });
@@ -1078,16 +1081,16 @@ export function buildTrench(world, dense) {
   }
   const ss = superstructure(mt);
   world.group.add(ss);
-  world.layers.push({ obj: ss, dist: 900, y: 0, par: 0.04 });
+  world.layers.push({ obj: ss, dist: 900, y: 0, par: 0.04, td: false });
   anim(world, new THREE.Object3D(), () => {
     const k = 0.75 + Math.sin(world.time * 0.9) * 0.2;
     mt.conduit.emissiveIntensity = k; mt.conduitR.emissiveIntensity = 0.55 + Math.sin(world.time * 0.7 + 1) * 0.18;
   });
-  for (let i = 0; i < 4; i++) world.setPiece(() => energyGate(mt), { at: 0, z: -240 - i * 260, x: 0, y: 0, name: "能量闸门" });
+  for (let i = 0; i < 4; i++) world.setPiece(() => { const g = energyGate(mt); g.scale.set(WALL / 18, 1, 1); return g; }, { at: 0, z: -240 - i * 260, x: 0, y: FLOOR + 12, name: "能量闸门" });
   // 光照：沿堑壕的柔和点光（挂在 group 上随堑壕走）
   for (let i = 0; i < 6; i++) {
     const l = new THREE.PointLight(i % 2 ? 0x44ffee : 0xffa040, 1.6, 80, 1.6);
-    l.position.set(i % 2 ? 14 : -14, 2, -i * 90);
+    l.position.set(i % 2 ? 20 : -20, FLOOR + 14, -i * 90);
     world.group.add(l);
     world.recycle.push({ obj: l, span: 540, step: 90 });
   }
