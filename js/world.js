@@ -1,5 +1,26 @@
 import * as THREE from "three";
 import { decorateSky, decorateOcean, decorateVolcano, decorateSpace, buildTrench } from "./scenery.js";
+import { BillboardBatch } from "./batch.js";
+import { compactModel } from "./aircraft.js";
+
+/* v5：布景合批。把 userData / 动画里引用到的子物体标记为保留，其余静态网格按材质合并。 */
+function markRefs(root, extra = []) {
+  const mark = (v, d = 0) => {
+    if (!v || typeof v !== "object" || d > 3) return;
+    if (v.isObject3D) { v.userData.keep = true; return; }
+    if (Array.isArray(v)) { for (const x of v) mark(x, d + 1); return; }
+    if (Object.getPrototypeOf(v) === Object.prototype) for (const k in v) mark(v[k], d + 1);
+  };
+  root.traverse((o) => { if (o !== root) { for (const k in o.userData) if (k !== "keep") mark(o.userData[k]); if (o.userData.tick || o.userData.spinY || o.userData.spin) o.userData.keep = true; } else for (const k in o.userData) mark(o.userData[k]); });
+  for (const e of extra) if (e && e.isObject3D) e.userData.keep = true;
+}
+export function compactScenery(obj, extra = []) {
+  if (!obj || !obj.isObject3D) return obj;
+  markRefs(obj, extra);
+  obj.traverse((o) => { if (o.isMesh) o.castShadow = false; });
+  try { compactModel(obj, 3); } catch (err) { console.warn("compact failed", err); }
+  return obj;
+}
 
 function rand(a, b) { return a + Math.random() * (b - a); }
 function irand(a, b) { return a + Math.floor(Math.random() * (b - a + 1)); }
@@ -450,6 +471,8 @@ export class World {
     this.stars = null;
     this.layers = [];
     this.cloudSeas = [];
+    this.clouds = [];
+    this.cloudBatch = null;
     this.embers = [];
     this.detail = 1;
     this.hasSun = true;
@@ -481,6 +504,7 @@ export class World {
     this.startPZ = null;
     this.layers = [];
     this.cloudSeas = [];
+    this.clouds = [];
     this.embers = [];
     if (this.stars) { this.scene.remove(this.stars); this.stars.geometry.dispose(); this.stars.material.dispose(); this.stars = null; }
     while (this.group.children.length) {
@@ -532,11 +556,11 @@ export class World {
     this.sun.position.copy(sunDir);
     this.sun.castShadow = !!shadows;
     if (shadows) {
-      const ms = shadows === "ultra" ? 4096 : shadows === "high" ? 2048 : 1024;
+      const ms = shadows === "ultra" ? 2048 : 1024; // v5：只给玩家附近区域一张小阴影图
       this.sun.shadow.mapSize.set(ms, ms);
       this.sun.shadow.radius = shadows === "ultra" ? 3 : 1.5;
       this.sun.shadow.normalBias = 0.02;
-      const s = shadows === "ultra" ? 42 : 50;
+      const s = shadows === "ultra" ? 34 : 26;
       this.sun.shadow.camera.left = -s;
       this.sun.shadow.camera.right = s;
       this.sun.shadow.camera.top = s;
@@ -550,10 +574,12 @@ export class World {
   }
 
   /** 关卡大场面：at = 关卡内飞行距离触发（0 = 开局即在前方），z = 相对玩家的前方距离 */
-  setPiece(factory, opt) { this.pending.push({ factory, ...opt }); }
+  setPiece(factory, opt) { this.pending.push({ factory, ...opt, prebuilt: null }); }
 
   spawnPiece(pc) {
-    const obj = pc.factory();
+    const obj = pc.prebuilt || compactScenery(pc.factory());
+    pc.prebuilt = null;
+    obj.visible = true;
     obj.position.set(pc.x || 0, pc.y || 0, this.lp + (pc.z || -600));
     this.group.add(obj);
     const bb = new THREE.Box3().setFromObject(obj);
@@ -579,7 +605,15 @@ export class World {
     else if (level === 3) this.buildVolcano(shadows, dense);
     else if (level === 4) this.buildSpace(shadows, dense);
     else this.buildMothership(shadows, dense);
+    // v5：合并静态布景；途中大场面提前建好（避免飞行途中临时建模卡顿）
+    const emits = this.recycle.map((r) => r.emit).filter(Boolean);
+    for (const r of this.recycle) if (!r.billboard) compactScenery(r.obj, emits);
+    for (const L of this.layers) compactScenery(L.obj);
+    for (const pc of this.pending) { pc.prebuilt = compactScenery(pc.factory()); }
+    this.group.traverse((o) => { if (o.isMesh && !o.userData.castOK) o.castShadow = false; });
   }
+  /** 预热用：临时把预建的大场面挂到场景中以便统一编译着色器 */
+  prebuiltPieces() { return this.pending.map((p) => p.prebuilt).filter(Boolean); }
 
   /* ---------- Level 1: 云海上空 ---------- */
   buildSkySea(shadows, dense) {
@@ -616,24 +650,33 @@ export class World {
     decorateSky(this, dense);
   }
 
+  /* v5：云朵全部进一个批次（1 个 draw call，带雾效），不再每朵云一个材质 + 多个网格 */
   addCloud(x, y, z, scale = 1) {
-    const g = new THREE.Group();
-    const mat = new THREE.MeshBasicMaterial({
-      map: this.cloudTex, transparent: true, opacity: rand(0.42, 0.78),
-      depthWrite: false, side: THREE.DoubleSide, color: new THREE.Color().setHSL(0.07, 0.26, rand(0.74, 0.9))
-    });
-    const puffs = 3 + irand(0, 4);
-    for (let i = 0; i < puffs; i++) {
-      const p = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mat);
+    const g = new THREE.Object3D();
+    const color = new THREE.Color().setHSL(0.07, 0.26, rand(0.74, 0.9));
+    const op = rand(0.42, 0.78);
+    const puffs = [];
+    const n = 3 + irand(0, 4);
+    for (let i = 0; i < n; i++) {
       const s = rand(14, 32) * scale;
-      p.scale.set(s, s * rand(0.4, 0.65), 1);
-      p.position.set(rand(-10, 10) * scale, rand(-2, 2), rand(-8, 8) * scale);
-      p.renderOrder = -1;
-      g.add(p);
+      puffs.push({ x: rand(-10, 10) * scale, y: rand(-2, 2), z: rand(-8, 8) * scale, w: s, h: s * rand(0.4, 0.65) });
     }
     g.position.set(x, y, z);
     this.group.add(g);
-    this.recycle.push({ obj: g, span: 1100, y, x, billboard: true });
+    this.clouds.push({ g, color, op, puffs });
+    this.recycle.push({ obj: g, span: 1100, y, x });
+  }
+  drawClouds() {
+    if (!this.cloudBatch) this.cloudBatch = new BillboardBatch(this.scene, { max: 900, map: this.cloudTex, tint: false, blending: THREE.NormalBlending, renderOrder: -1, fog: true, name: "clouds" });
+    const b = this.cloudBatch;
+    b.begin();
+    const gz = this.group.position.z;
+    this.clouds.sort((a, c) => a.g.position.z - c.g.position.z);
+    for (const c of this.clouds) {
+      const p = c.g.position;
+      for (const q of c.puffs) b.push(p.x + q.x, p.y + q.y, p.z + q.z + gz, q.w, q.h, c.color, c.op);
+    }
+    b.end();
   }
 
   addIsle(x, y, z, rockCol, greenCol) {
@@ -1164,6 +1207,7 @@ export class World {
       }
     }
     for (const o of this.ticks) o.userData.tick(o, dt, this.time);
+    if (this.clouds.length || this.cloudBatch) this.drawClouds();
 
     // 大场面
     const dist = this.startPZ == null ? 0 : this.startPZ - playerZ;

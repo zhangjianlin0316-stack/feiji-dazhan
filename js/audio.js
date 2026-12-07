@@ -65,6 +65,7 @@ export const SFX = {
   shoot() { this.tone({ freq: 980, dur: 0.05, type: "square", vol: 0.06, slide: 620 }); },
   laser() { this.tone({ freq: 240, dur: 0.08, type: "sawtooth", vol: 0.05, slide: 180 }); },
   missile() { this.tone({ freq: 220, dur: 0.18, type: "triangle", vol: 0.1, slide: 140 }); },
+  tick() { this.tone({ freq: 2100, dur: 0.028, type: "square", vol: 0.035, slide: 1500 }); },
   hit() { this.tone({ freq: 320, dur: 0.06, type: "square", vol: 0.07, slide: 140 }); },
   explode(big = false) {
     this.noise({ dur: big ? 0.55 : 0.22, vol: big ? 0.28 : 0.16, freq: big ? 500 : 900 });

@@ -286,6 +286,20 @@
   .craft-card .tag { font-size: 10px; color: var(--gold); min-height: 14px; }
   @media (max-width: 760px) { .hangar-body { grid-template-columns: 1fr; } .hangar-view { min-height: 220px; } .craft-grid { grid-template-columns: repeat(3, 1fr); } }
   @media (max-width: 720px) { .pp { width: 46vw; padding: 7px 8px; } .pu { width: 24px; height: 24px; } #aiDock { bottom: auto; top: 86px; } }
+  #dmgLayer { position: fixed; inset: 0; pointer-events: none; z-index: 6; overflow: hidden; }
+  #dmgLayer span { position: absolute; left: 0; top: 0; font: 800 15px/1 system-ui, sans-serif; color: #fff7d6; letter-spacing: .5px;
+    text-shadow: 0 0 3px #000, 0 1px 2px #000, 0 0 6px rgba(255,160,40,.55); will-change: transform, opacity; white-space: nowrap; }
+  #dmgLayer span.crit { color: #ffd23a; font-size: 18px; }
+  #fpsBox { position: fixed; left: 50%; top: 44px; transform: translateX(-50%); z-index: 30; font: 600 12px/1 ui-monospace, monospace;
+    color: #bfe9ff; background: rgba(4,10,20,.55); padding: 4px 8px; border-radius: 6px; pointer-events: none; }
+  #fpsBox.hidden { display: none; }
+  #loading { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; background: radial-gradient(ellipse at center, #0d1a30 0%, #03060d 75%); transition: opacity .4s; }
+  #loading.done { opacity: 0; pointer-events: none; }
+  .ld-box { width: min(360px, 80vw); text-align: center; color: #cfe6ff; font-family: system-ui, sans-serif; }
+  .ld-title { font-size: 28px; letter-spacing: 8px; color: #f4d27a; margin-bottom: 18px; }
+  .ld-bar { height: 6px; background: rgba(255,255,255,.1); border-radius: 3px; overflow: hidden; }
+  .ld-bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #5ce1ff, #f4d27a); transition: width .2s; }
+  .ld-msg { margin-top: 12px; font-size: 13px; opacity: .8; }
 </style>
 <script type="importmap">
 {
@@ -350,6 +364,7 @@
       </div>
       <span>画质</span>
       <div class="seg" id="qualitySeg">
+        <button type="button" data-q="auto">自动</button>
         <button type="button" data-q="ultra">极致</button>
         <button type="button" data-q="high">高</button>
         <button type="button" data-q="medium">中</button>
@@ -364,6 +379,16 @@
       <div class="seg" id="flashSeg">
         <button type="button" data-v="weak">弱</button>
         <button type="button" data-v="off">关</button>
+      </div>
+      <span>伤害数字</span>
+      <div class="seg" id="dmgSeg">
+        <button type="button" data-v="on">开</button>
+        <button type="button" data-v="off">关</button>
+      </div>
+      <span>帧率显示</span>
+      <div class="seg" id="fpsSeg">
+        <button type="button" data-v="off">关</button>
+        <button type="button" data-v="on">开</button>
       </div>
     </div>
     <div class="hint" id="craftHint"></div>
@@ -381,6 +406,9 @@
     </div>
   </div>
 
+  <div id="dmgLayer"></div>
+  <div id="fpsBox" class="hidden">-- FPS</div>
+  <div id="loading"><div class="ld-box"><div class="ld-title">苍穹征途</div><div class="ld-bar"><i id="ldFill"></i></div><div class="ld-msg" id="ldMsg">正在预热着色器与特效…</div></div></div>
   <div class="screen hidden" id="hangar">
     <div class="panel hangar">
       <h2>机 库</h2>

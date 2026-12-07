@@ -9,6 +9,7 @@ import { FXAAShader } from "three/addons/shaders/FXAAShader.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { SFX } from "./audio.js";
 import { FX } from "./fx.js";
+import { BillboardBatch, tracerTex } from "./batch.js";
 import { World, LEVELS } from "./world.js";
 import { makeCinematicShader } from "./post.js";
 import {
@@ -18,7 +19,8 @@ import {
   createBossDreadnought, createBossCore,
   createPickup, createCoin, createBullet, createMissile,
   createLaserBeam, createShieldMesh, createBlade, createPlasma, createBlackHole,
-  createMirrorGhost, createUltBeam, PICKUP_STYLE, createEnemyBullet
+  createMirrorGhost, createUltBeam, PICKUP_STYLE, createEnemyBullet,
+  ebOrbTex,
 } from "./models.js";
 import { compactModel, setTextureQuality,
   AIRCRAFT, AIRCRAFT_BY_ID, buildAircraft, enrichBoss,
@@ -63,18 +65,27 @@ function autoQuality() {
   if (cores >= 4) return "high";
   return "medium";
 }
-function loadQ() {
-  try { const q = localStorage.getItem(STORAGE_Q); if (QUALITIES.includes(q)) return q; } catch { /* ignore */ }
-  return autoQuality();
+/* v5：画质偏好默认「自动」= 首次运行做一次快速基准测试选档（最高到「高」），之后运行中还会动态调整分辨率 */
+const STORAGE_BENCH = "feiji-dazhan-bench-v5";
+function loadQPref() {
+  try { const q = localStorage.getItem(STORAGE_Q + "-v5"); if (q === "auto" || QUALITIES.includes(q)) return q; } catch { /* ignore */ }
+  return "auto";
 }
-function saveQ(q) { try { localStorage.setItem(STORAGE_Q, q); } catch { /* ignore */ } }
+function loadBench() { try { const q = localStorage.getItem(STORAGE_BENCH); if (QUALITIES.includes(q)) return q; } catch { /* ignore */ } return null; }
+function saveQ(q) { try { localStorage.setItem(STORAGE_Q + "-v5", q); } catch { /* ignore */ } }
+function autoTier() {
+  const b = loadBench();
+  if (b) return b;
+  const a = autoQuality();
+  return a === "ultra" || a === "high" ? "medium" : a; // 基准测试前保守取「中」
+}
 function loadMode() {
   try { const m = JSON.parse(localStorage.getItem(STORAGE_MODE) || "{}"); return { players: m.players === 2 ? 2 : 1, ai: [0, 1, 2].includes(m.ai) ? m.ai : 1 }; } catch { return { players: 1, ai: 1 }; }
 }
 function saveMode() { try { localStorage.setItem(STORAGE_MODE, JSON.stringify(mode)); } catch { /* ignore */ } }
 /* 护眼设置：屏幕震动 开/关，闪光效果 弱/关（默认柔和） */
 function loadSettings() {
-  try { const v = JSON.parse(localStorage.getItem(STORAGE_SET) || "{}"); return { shake: v.shake === "off" ? "off" : "on", flash: v.flash === "off" ? "off" : "weak" }; } catch { return { shake: "on", flash: "weak" }; }
+  try { const v = JSON.parse(localStorage.getItem(STORAGE_SET) || "{}"); return { shake: v.shake === "off" ? "off" : "on", flash: v.flash === "off" ? "off" : "weak", dmg: v.dmg === "off" ? "off" : "on", fps: v.fps === "on" ? "on" : "off" }; } catch { return { shake: "on", flash: "weak", dmg: "on", fps: "off" }; }
 }
 function saveSettings() { try { localStorage.setItem(STORAGE_SET, JSON.stringify(settings)); } catch { /* ignore */ } }
 const settings = loadSettings();
@@ -97,6 +108,7 @@ renderer.toneMappingExposure = 0.92;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.setClearColor(0x02040c, 1);
+renderer.info.autoReset = false;
 wrap.appendChild(renderer.domElement);
 
 // PBR 环境反射（PMREM）
@@ -119,15 +131,36 @@ function applyEnv(obj, k = 0.6) {
 }
 
 let composer = null, bloomPass = null, cinePass = null, fxaaPass = null, smaaPass = null;
-let quality = loadQ();
+let qPref = loadQPref();
+let quality = qPref === "auto" ? autoTier() : qPref;
+/* 动态分辨率：帧时间 > 18ms 时降低像素比，稳定后再升回 */
+const AUTOMATION = !!navigator.webdriver;
+const dyn = { on: !AUTOMATION, scale: 1, ema: 16.7, lowT: 0, highT: 0, cool: 0 };
 let mode = loadMode();
 
 function currentDpr() {
   const d = window.devicePixelRatio || 1;
-  if (quality === "ultra") return Math.min(3, Math.max(d, 3840 / Math.max(1, window.innerWidth)));
-  if (quality === "high") return Math.min(d, 2.5);
-  if (quality === "medium") return Math.min(d, 1.5);
-  return 1;
+  let r;
+  if (quality === "ultra") r = Math.min(2, Math.max(d, 3840 / Math.max(1, window.innerWidth)));
+  else if (quality === "high") r = Math.min(d, 1.5);
+  else if (quality === "medium") r = Math.min(d, 1.25);
+  else r = Math.min(d, 1);
+  return Math.max(0.5, r * dyn.scale);
+}
+function updateDynRes(rawDt) {
+  if (!dyn.on || state !== "play" || rawDt <= 0 || rawDt > 0.25) return;
+  const ms = rawDt * 1000;
+  dyn.ema += (ms - dyn.ema) * 0.08;
+  dyn.cool -= rawDt;
+  if (dyn.ema > 18) { dyn.lowT += rawDt; dyn.highT = 0; } else if (dyn.ema < 15) { dyn.highT += rawDt; dyn.lowT = 0; } else { dyn.lowT = 0; dyn.highT = 0; }
+  if (dyn.cool > 0) return;
+  if (dyn.lowT > 0.6) {
+    if (dyn.scale > 0.62) { dyn.scale = Math.max(0.6, dyn.scale - 0.1); resize(); }
+    else if (qPref === "auto" && quality !== "low") { applyQuality("auto", QUALITIES[QUALITIES.indexOf(quality) + 1]); dyn.scale = 0.85; resize(); }
+    dyn.cool = 1.2; dyn.lowT = 0;
+  } else if (dyn.highT > 3 && dyn.scale < 1) {
+    dyn.scale = Math.min(1, dyn.scale + 0.1); resize(); dyn.cool = 2; dyn.highT = 0;
+  }
 }
 
 function rebuildComposer() {
@@ -143,15 +176,18 @@ function rebuildComposer() {
     composer = new EffectComposer(renderer, rt);
     composer.setPixelRatio(pr);
     composer.addPass(new RenderPass(scene, camera));
-    // 护眼：辉光阈值提高、强度降低，只让真正的高光发光
+    // 护眼：辉光阈值提高、强度降低，只让真正的高光发光。v5：辉光在半分辨率下计算（极致档除外）
     const str = quality === "ultra" ? 0.24 : quality === "high" ? 0.22 : 0.18;
-    bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), str, 0.32, 1.0);
+    const half = quality !== "ultra";
+    bloomPass = new UnrealBloomPass(new THREE.Vector2(half ? w / 2 : w, half ? h / 2 : h), str, 0.32, 1.0);
+    if (half) { const set = bloomPass.setSize.bind(bloomPass); bloomPass.setSize = (a, b) => set(Math.max(1, Math.round(a / 2)), Math.max(1, Math.round(b / 2))); }
     composer.addPass(bloomPass);
-    if (quality === "ultra" || quality === "high") {
-      cinePass = new ShaderPass(makeCinematicShader(quality === "ultra" ? 64 : 28));
-      cinePass.uniforms.uRays.value = quality === "ultra" ? 0.38 : 0.28;
-      cinePass.uniforms.uFlare.value = quality === "ultra" ? 0.16 : 0.1;
-      cinePass.uniforms.uCA.value = quality === "ultra" ? 0.0006 : 0.0004;
+    // 体积光 / 镜头光晕 / 色差 / SMAA 只在极致档开启
+    if (quality === "ultra") {
+      cinePass = new ShaderPass(makeCinematicShader(48));
+      cinePass.uniforms.uRays.value = 0.38;
+      cinePass.uniforms.uFlare.value = 0.16;
+      cinePass.uniforms.uCA.value = 0.0006;
       cinePass.uniforms.uVignette.value = 0.3;
       composer.addPass(cinePass);
     }
@@ -159,7 +195,7 @@ function rebuildComposer() {
     if (quality === "ultra") {
       smaaPass = new SMAAPass(w * pr, h * pr);
       composer.addPass(smaaPass);
-    } else {
+    } else if (quality === "high") {
       fxaaPass = new ShaderPass(FXAAShader);
       composer.addPass(fxaaPass);
     }
@@ -186,11 +222,16 @@ function resize() {
 }
 window.addEventListener("resize", resize);
 
-function applyQuality(q) {
-  if (!QUALITIES.includes(q)) q = "high";
+function applyQuality(q, forced = null) {
+  if (q === "auto") { qPref = "auto"; q = forced || autoTier(); }
+  else { if (!QUALITIES.includes(q)) q = "medium"; qPref = q; }
+  const changed = q !== quality;
+  const wasUltra = quality === "ultra";
   quality = q;
+  if (changed && booted && (wasUltra || q === "ultra")) { for (const p of pilots) p.craftId = null; configurePilots(); }
+  fx.setLights(q === "ultra" || q === "high" ? 2 : 0);
   setTextureQuality(q);
-  saveQ(q);
+  saveQ(qPref);
   renderer.shadowMap.enabled = q === "high" || q === "ultra";
   renderer.shadowMap.type = q === "ultra" ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
   fx.setBudget(q === "ultra" ? 1.4 : q === "high" ? 1 : q === "medium" ? 0.75 : 0.5);
@@ -200,12 +241,14 @@ function applyQuality(q) {
   if (state === "menu") world.build(level, q);
   // 极致：开启清漆 + 薄膜干涉；中/低：关闭清漆以保证帧率
   tuneMaterials(scene, q);
-  document.querySelectorAll("#qualitySeg button").forEach((b) => b.classList.toggle("on", b.dataset.q === q));
-  const lbl = { ultra: "极致 · 原生 4K · 体积光 · 实时阴影", high: "高 · 辉光 · 体积光", medium: "中 · 均衡", low: "低 · 流畅优先" }[q];
+  document.querySelectorAll("#qualitySeg button").forEach((b) => b.classList.toggle("on", b.dataset.q === qPref));
+  const lbl = (qPref === "auto" ? "自动 → " : "") + { ultra: "极致 · 4K · 体积光 · 实时阴影 · SMAA", high: "高 · 半分辨率辉光 · FXAA · 玩家区域阴影", medium: "中 · 均衡（推荐）", low: "低 · 流畅优先" }[q] + " · 动态分辨率";
+  if (changed && booted) prewarm();
   if ($("qualityHint")) $("qualityHint").textContent = lbl;
 }
 
 const fx = new FX(scene);
+let booted = false;
 const world = new World(scene);
 
 /* ---------------- pilots ---------------- */
@@ -241,7 +284,7 @@ function setPilotCraft(p) {
   const id = craftIdOf(p.id);
   if (p.model && p.craftId === id) return;
   if (p.model) p.mesh.remove(p.model);
-  const model = compactModel(buildAircraft(id, p.id, { lights: p.def.lights }));
+  const model = compactModel(buildAircraft(id, p.id, { lights: p.def.lights && quality === "ultra" })); // v5：发动机点光源只在极致档
   applyEnv(model, 0.55);
   tuneMaterials(model);
   p.mesh.add(model);
@@ -540,6 +583,7 @@ function beginLevel(lv, { z = 0 } = {}) {
   clearEntities();
   world.build(lv, quality);
   placePilots(z);
+  if (booted) prewarm(lv);
   forward = levelSpeed();
   slowT = 0;
   supplyT = lv === 1 ? 12 : 16;
@@ -581,10 +625,48 @@ const ENEMY_KINDS = 14; // 不含补给运输机
 const ELITE = new Set(["bomber", "heli", "gunship", "ship", "lavaturret", "saucer", "voidray", "turret"]);
 const ENEMY_TYPES = Object.keys(ENEMY_DEFS).filter((t) => t !== "supply");
 
+/* v5：敌机模型模板缓存。首次（加载时预热）构建 + 合并，之后每次生成只克隆（共享几何体与材质），
+   消除刷怪时的建模/合并卡顿。userData 中引用的子物体会映射到克隆体上对应的节点。 */
+const ENEMY_TPL = new Map();
+function cloneModel(src) {
+  const stash = [];
+  src.traverse((o) => { stash.push(o.userData); o.userData = {}; });
+  const dst = src.clone(true);
+  let i = 0;
+  src.traverse((o) => { o.userData = stash[i++]; });
+  const map = new Map();
+  const a = [], b = [];
+  src.traverse((o) => a.push(o)); dst.traverse((o) => b.push(o));
+  for (let k = 0; k < a.length; k++) map.set(a[k], b[k]);
+  const remap = (v, depth = 0) => {
+    if (v == null || typeof v !== "object") return v;
+    if (v.isObject3D) return map.get(v) || v;
+    if (depth > 4) return v;
+    if (Array.isArray(v)) return v.map((x) => remap(x, depth + 1));
+    if (v.isVector3 || v.isColor || v.isVector2 || v.isEuler || v.isQuaternion) return v.clone();
+    if (v.isMaterial || v.isTexture || v.isBufferGeometry || typeof v.tick === "function") return v;
+    if (Object.getPrototypeOf(v) !== Object.prototype) return v;
+    const o = {};
+    for (const key in v) o[key] = remap(v[key], depth + 1);
+    return o;
+  };
+  for (let k = 0; k < a.length; k++) b[k].userData = remap(a[k].userData);
+  return dst;
+}
+function enemyTemplate(type, pal) {
+  const d = ENEMY_DEFS[type] || ENEMY_DEFS.scout;
+  const key = type + "|" + JSON.stringify(pal || {});
+  let t = ENEMY_TPL.get(key);
+  if (!t) {
+    t = compactModel(d.make(pal || {}));
+    applyEnv(t, 0.35);
+    ENEMY_TPL.set(key, t);
+  }
+  return t;
+}
 function makeEnemy(type, pal) {
   const d = ENEMY_DEFS[type] || ENEMY_DEFS.scout;
-  const mesh = compactModel(d.make(pal || {}));
-  applyEnv(mesh, 0.35);
+  const mesh = cloneModel(enemyTemplate(type, pal));
   mesh.add(enemyMarker(mesh.userData.radius || 1));
   const hp = d.hp();
   const fire = typeof d.fire === "function" ? d.fire() : d.fire;
@@ -699,20 +781,61 @@ function aimTarget(from) {
 }
 
 /* ---------------- projectiles ---------------- */
+/* v5：子弹记录 + 位置载体全部来自环形对象池（零分配）；普通子弹由 BillboardBatch 一次性绘制 */
+const BULLET_RING = { player: [], enemy: [] }, BULLET_CUR = { player: 0, enemy: 0 };
+for (const [team, n] of [["player", 640], ["enemy", 520]]) for (let i = 0; i < n; i++) {
+  BULLET_RING[team].push({ mesh: new THREE.Object3D(), vel: new THREE.Vector3(), color: new THREE.Color(), pooled: true });
+}
 function spawnBullet(x, y, z, vx, vy, vz, dmg, color, team, radius = 0.3, extra = null) {
   const arr = team === "player" ? bullets : ebullets;
   if (arr.length > (team === "player" ? 260 : 200)) {
     const old = arr.shift();
-    scene.remove(old.mesh);
+    if (!old.pooled) scene.remove(old.mesh);
   }
-  const espd = Math.hypot(vx, vy, vz);
-  const mesh = extra?.plasma ? createPlasma(color) : team === "player" ? createBullet(color, extra?.scale || 1) : createEnemyBullet(extra?.kind || "orb", radius >= 0.38);
-  mesh.position.set(x, y, z);
-  scene.add(mesh);
-  const b = { mesh, vel: new THREE.Vector3(vx, vy, vz), dmg, life: 2.4, radius, team, owner: null, freeze: false, pierce: false, hit: null };
+  const ring = BULLET_RING[team === "player" ? "player" : "enemy"];
+  const key = team === "player" ? "player" : "enemy";
+  let b;
+  if (extra?.plasma) {
+    const mesh = createPlasma(color);
+    scene.add(mesh);
+    b = { mesh, vel: new THREE.Vector3(), color: new THREE.Color(), pooled: false };
+  } else {
+    b = ring[BULLET_CUR[key]++ % ring.length];
+    b.mesh.userData = {};
+  }
+  b.mesh.position.set(x, y, z);
+  b.vel.set(vx, vy, vz);
+  b.color.set(color);
+  b.dmg = dmg; b.life = 2.4; b.radius = radius; b.team = team;
+  b.owner = null; b.freeze = false; b.pierce = false; b.hit = null; b.plasma = false; b.kind = "orb"; b.scale = 1; b.big = radius >= 0.38;
   if (extra) Object.assign(b, extra);
   arr.push(b);
   return b;
+}
+/* 子弹批量渲染：我方 = 拉长的青/金曳光（白芯、置顶），敌方 = 洋红光球（屏幕固定尺寸、最上层） */
+const tracerBatch = new BillboardBatch(scene, { max: 700, map: tracerTex(), mode: "stretch", depthTest: false, blending: THREE.NormalBlending, renderOrder: 55, name: "playerTracers" });
+const ebBatch = new BillboardBatch(scene, { max: 560, map: ebOrbTex(), tint: false, screen: true, depthTest: false, blending: THREE.NormalBlending, renderOrder: 60, name: "enemyBullets" });
+const _bc = new THREE.Color();
+function drawBullets(alpha = 1) {
+  const back = (1 - alpha) * STEP;
+  tracerBatch.begin();
+  for (const b of bullets) {
+    if (!b.pooled) continue;
+    const k = b.scale || 1;
+    const v = b.vel, l = Math.hypot(v.x, v.y, v.z) || 1;
+    tracerBatch.push(b.mesh.position.x - v.x * back, b.mesh.position.y - v.y * back, b.mesh.position.z - v.z * back, 0.72 * k, 3.8 * k, b.color, 0.9, v.x / l, v.y / l, v.z / l);
+  }
+  tracerBatch.end();
+  ebBatch.begin();
+  _bc.setRGB(1, 1, 1);
+  for (const b of ebullets) {
+    if (!b.pooled) continue;
+    const sz = b.big ? 0.05 : 0.036;
+    const v = b.vel;
+    ebBatch.push(b.mesh.position.x - v.x * back, b.mesh.position.y - v.y * back, b.mesh.position.z - v.z * back, sz, sz, _bc, 1);
+  }
+  ebBatch.end();
+  drawHpBars();
 }
 
 const MAIN_PATTERNS = [
@@ -882,9 +1005,17 @@ function spawnCoin(pos) {
   coins.push({ mesh, life: 12, vel: new THREE.Vector3(rand(-3, 3), rand(2, 6), rand(-2, 2)), radius: 0.7 });
 }
 
+const PICK_TPL = new Map();
+function pickupTemplate(type) {
+  let t = PICK_TPL.get(type);
+  if (!t) { t = createPickup(type, { light: false }); applyEnv(t, 0.5); PICK_TPL.set(type, t); }
+  return t;
+}
 function spawnPickup(type, pos) {
-  const mesh = createPickup(type, { light: quality !== "low" && pickups.length < 6 });
-  applyEnv(mesh, 0.5);
+  // v5：模板克隆（共享几何/材质），不再挂点光源（光源数量变化会触发全场着色器重编译）
+  const mesh = cloneModel(pickupTemplate(type));
+  const halo = mesh.getObjectByName("halo");
+  if (halo) halo.material = halo.material.clone();
   mesh.position.copy(pos);
   mesh.position.x = clamp(mesh.position.x, -XBOUND, XBOUND);
   mesh.position.y = clamp(mesh.position.y, YMIN + 0.5, YMAX - 0.5);
@@ -1086,9 +1217,82 @@ function freezeEnemy(e, t = 1.8) {
   e.ice.visible = true;
 }
 
+/* ---------- v5 命中反馈：受击白闪 + 命中火花 + 伤害数字 + 血条 + 清脆命中音（节流） ---------- */
+let hitSndT = 0;
+function hitFeedback(e, dmg, owner) {
+  e.lastHit = time;
+  if (time - (e.flashT || -1) > 0.06) {
+    e.flashT = time;
+    const r = Math.min(e.radius || 1, 7);
+    fx.sprite(e.mesh.position, { color: 0xffffff, size: r * 2.3, life: 0.085, grow: 1.08, opacity: e.type === "boss" ? 0.22 : 0.5 });
+  }
+  if (owner && owner.human) {
+    e.dmgAcc = (e.dmgAcc || 0) + dmg;
+    if (time - (e.dmgT || -1) > 0.14) { dmgNumber(e.mesh.position, e.dmgAcc, e.radius || 1); e.dmgAcc = 0; e.dmgT = time; }
+    if (time - hitSndT > 0.055) { hitSndT = time; SFX.tick(); }
+  }
+}
+/* 伤害数字：DOM 对象池（24 个），每帧投影到屏幕 */
+const DMG = { pool: [], cur: 0, layer: null };
+function dmgNumber(pos, v, r) {
+  if (settings.dmg !== "on") return;
+  if (!DMG.layer) {
+    DMG.layer = $("dmgLayer");
+    for (let i = 0; i < 24; i++) { const el = document.createElement("span"); el.style.opacity = "0"; DMG.layer.appendChild(el); DMG.pool.push({ el, p: new THREE.Vector3(), t: 1, on: false }); }
+  }
+  const d = DMG.pool[DMG.cur++ % DMG.pool.length];
+  const n = Math.max(1, Math.round(v * 10));
+  d.el.textContent = n;
+  d.el.className = n >= 40 ? "crit" : "";
+  d.p.copy(pos); d.p.y += r * 0.9; d.p.x += rand(-0.6, 0.6);
+  d.t = 0; d.on = true;
+}
+const _dn = new THREE.Vector3();
+function updateDmgNumbers(dt) {
+  if (!DMG.layer) return;
+  const w = window.innerWidth, h = window.innerHeight;
+  if (state === "pause") return;
+  for (const d of DMG.pool) {
+    if (!d.on) continue;
+    d.t += dt / 0.7;
+    if (d.t >= 1 || state !== "play") { d.on = false; d.el.style.opacity = "0"; continue; }
+    d.p.z -= forward * dt; // 随画面前移，保持在敌机上方
+    _dn.copy(d.p).project(camera);
+    const x = (_dn.x * 0.5 + 0.5) * w, y = (-_dn.y * 0.5 + 0.5) * h - d.t * 34;
+    d.el.style.transform = `translate(${x | 0}px, ${y | 0}px) translate(-50%, -50%) scale(${(1.25 - d.t * 0.35).toFixed(2)})`;
+    d.el.style.opacity = (d.t < 0.7 ? 1 : (1 - d.t) / 0.3).toFixed(2);
+  }
+}
+/* 受伤敌机头顶血条（批量绘制，置顶，不受光照） */
+let hpBatchBg = null, hpBatchFg = null;
+const _hc = new THREE.Color(), _hc2 = new THREE.Color(0x140608);
+function drawHpBars() {
+  if (!hpBatchBg) {
+    const c = document.createElement("canvas"); c.width = c.height = 4;
+    const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, 4, 4);
+    const t = new THREE.CanvasTexture(c);
+    hpBatchBg = new BillboardBatch(scene, { max: 48, map: t, tint: false, depthTest: false, blending: THREE.NormalBlending, renderOrder: 57, name: "hpBg" });
+    hpBatchFg = new BillboardBatch(scene, { max: 48, map: t, tint: false, depthTest: false, blending: THREE.NormalBlending, renderOrder: 58, name: "hpFg" });
+  }
+  hpBatchBg.begin(); hpBatchFg.begin();
+  for (const e of enemies) {
+    if (e.dead || e.mesh.userData.hpBar || e.hp >= e.maxHp || time - (e.lastHit || -9) > 3) continue;
+    const r = clamp(e.hp / e.maxHp, 0, 1);
+    const p = e.mesh.position;
+    const dist = camera.position.distanceTo(p);
+    const W = clamp(e.radius * 1.5, 1.6, 3.6) * clamp(dist / 30, 1, 1.5), H = clamp(dist * 0.009, 0.18, 0.55);
+    const fade = clamp((3 - (time - e.lastHit)) / 0.5, 0, 1);
+    const y = p.y + Math.max(1.4, e.radius * 1.15) + H;
+    hpBatchBg.push(p.x, y, p.z, W + H * 0.6, H * 1.6, _hc2, 0.8 * fade);
+    _hc.setRGB(r < 0.5 ? 1 : 2 - r * 2, r < 0.5 ? r * 2 : 1, 0.25).convertSRGBToLinear();
+    hpBatchFg.push(p.x - (1 - r) * W / 2, y, p.z, W * r, H, _hc, 0.95 * fade);
+  }
+  hpBatchBg.end(); hpBatchFg.end();
+}
 function damageEnemy(e, dmg, owner = null) {
   if (e.dead || (e.invuln && e.invuln > 0)) return;
   e.hp -= dmg;
+  hitFeedback(e, dmg, owner);
   if (owner) owner.ult = Math.min(100, owner.ult + dmg * (e.type === "boss" ? 0.05 : 0.12));
   const bar = e.hpBar || e.mesh.userData.hpBar;
   if (bar) {
@@ -1219,6 +1423,9 @@ function applySettings() {
   fx.flashScale = settings.flash === "off" ? 0.35 : 1;
   document.querySelectorAll("#shakeSeg button").forEach((b) => b.classList.toggle("on", b.dataset.v === settings.shake));
   document.querySelectorAll("#flashSeg button").forEach((b) => b.classList.toggle("on", b.dataset.v === settings.flash));
+  document.querySelectorAll("#dmgSeg button").forEach((b) => b.classList.toggle("on", b.dataset.v === settings.dmg));
+  document.querySelectorAll("#fpsSeg button").forEach((b) => b.classList.toggle("on", b.dataset.v === settings.fps));
+  $("fpsBox").classList.toggle("hidden", settings.fps !== "on");
 }
 
 function onBossCleared() {
@@ -1942,10 +2149,11 @@ const ZERO3 = new THREE.Vector3();
 const _prev = new THREE.Vector3(), _ndc0 = new THREE.Vector3(), _ndc1 = new THREE.Vector3();
 let sparkBudget = 0;
 let decalTex = null;
+let decalMat = null;
 function hitFx(e, at, color) {
   if (sparkBudget > 0) {
     sparkBudget--;
-    for (let k = 0; k < (quality === "low" ? 2 : 4); k++) fx.spawn(at, k ? color : 0xffffff, rand(8, 14), rand(0.12, 0.22), 0.07);
+    fx.hit(at, color, quality === "low" ? 3 : 6);
   }
   // 弹痕：受击点留下少量焦痕
   if (quality !== "low" && !e.dead && (e.decals || 0) < 5 && Math.random() < 0.35) {
@@ -1957,7 +2165,8 @@ function hitFx(e, at, color) {
       g.fillStyle = r; g.fillRect(0, 0, 64, 64);
       decalTex = new THREE.CanvasTexture(c);
     }
-    const d = new THREE.Sprite(new THREE.SpriteMaterial({ map: decalTex, transparent: true, depthWrite: false }));
+    if (!decalMat) decalMat = new THREE.SpriteMaterial({ map: decalTex, transparent: true, depthWrite: false });
+    const d = new THREE.Sprite(decalMat);
     const local = e.mesh.worldToLocal(at.clone());
     local.setLength(Math.min(local.length(), e.radius * 0.7));
     d.position.copy(local);
@@ -1975,8 +2184,7 @@ function updateBullets(dt) {
     b.life -= dt;
     _prev.copy(b.mesh.position);
     b.mesh.position.addScaledVector(b.vel, dt);
-    b.mesh.lookAt(b.mesh.position.x + b.vel.x, b.mesh.position.y + b.vel.y, b.mesh.position.z + b.vel.z);
-    if (b.plasma) b.mesh.rotation.z += dt * 8;
+    if (!b.pooled) { b.mesh.lookAt(b.mesh.position.x + b.vel.x, b.mesh.position.y + b.vel.y, b.mesh.position.z + b.vel.z); b.mesh.rotation.z += dt * 8; }
     if (b.life <= 0 || b.mesh.position.z < pz - 230) { scene.remove(b.mesh); bullets.splice(i, 1); continue; }
     let hit = false;
     for (const e of enemies) {
@@ -2139,6 +2347,7 @@ function updateTeles(dt) {
 
 /* ---------- 敌机红色目标框（与敌弹形状/颜色完全不同） ---------- */
 let markerTex = null;
+let markerMat = null;
 function enemyMarker(radius) {
   if (!markerTex) {
     const c = document.createElement("canvas"); c.width = c.height = 128;
@@ -2150,7 +2359,8 @@ function enemyMarker(radius) {
     }
     markerTex = new THREE.CanvasTexture(c); markerTex.colorSpace = THREE.SRGBColorSpace;
   }
-  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: markerTex, transparent: true, opacity: 0.55, depthWrite: false, depthTest: false }));
+  if (!markerMat) markerMat = new THREE.SpriteMaterial({ map: markerTex, transparent: true, opacity: 0.55, depthWrite: false, depthTest: false });
+  const sp = new THREE.Sprite(markerMat);
   sp.scale.setScalar(Math.max(2.2, radius * 2.6));
   sp.renderOrder = 40; sp.name = "marker";
   return sp;
@@ -2539,22 +2749,81 @@ function tick(dt) {
 
 let last = performance.now();
 let frames = 0, fpsT = 0, fps = 60, dtS = 1 / 60;
+const PERF = { n: 0, tick: 0, render: 0, frame: 0, calls: 0, tris: 0, lastNow: 0, max: 0, tickMax: 0 };
+function perfReport(reset = true) {
+  const n = Math.max(1, PERF.n);
+  const r = { frames: PERF.n, tickMs: +(PERF.tick / n).toFixed(2), renderMs: +(PERF.render / n).toFixed(2), frameMs: +(PERF.frame / n).toFixed(2),
+    calls: Math.round(PERF.calls / n), tris: Math.round(PERF.tris / n), programs: renderer.info.programs?.length || 0, maxFrameMs: Math.round(PERF.max || 0), maxCpuMs: +(PERF.tickMax || 0).toFixed(1),
+    geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures, sceneObjects: 0 };
+  scene.traverse(() => r.sceneObjects++);
+  if (reset) Object.assign(PERF, { n: 0, tick: 0, render: 0, frame: 0, calls: 0, tris: 0, max: 0, tickMax: 0 });
+  return r;
+}
+/* v5：固定步长模拟（60Hz）+ 渲染插值。rAF 间隔先钳制再累积；每帧最多补 4 步，避免卡顿后“死亡螺旋”。 */
+const STEP = 1 / 60;
+let acc = 0, fpsBoxT = 0;
+const INTERP = new WeakMap();
+const _iq = new THREE.Quaternion();
+let interpList = [];
+function snapPrev() {
+  interpList = scene.children.slice();
+  interpList.push(camera);
+  for (const o of interpList) {
+    let r = INTERP.get(o);
+    if (!r) { r = { p: new THREE.Vector3(), q: new THREE.Quaternion(), c: new THREE.Vector3(), cq: new THREE.Quaternion(), ok: false }; INTERP.set(o, r); }
+    r.p.copy(o.position); r.q.copy(o.quaternion); r.ok = true;
+  }
+}
+function applyInterp(alpha) {
+  for (const o of interpList) {
+    const r = INTERP.get(o);
+    if (!r || !r.ok || o.parent !== scene && o !== camera) continue;
+    r.c.copy(o.position); r.cq.copy(o.quaternion);
+    // 瞬移（重生 / 回收）不插值
+    if (r.p.distanceToSquared(r.c) > 400) { r.ok = false; continue; }
+    o.position.lerpVectors(r.p, r.c, alpha);
+    o.quaternion.slerpQuaternions(r.q, r.cq, alpha);
+  }
+}
+function restoreInterp() {
+  for (const o of interpList) {
+    const r = INTERP.get(o);
+    if (!r || !r.ok) continue;
+    o.position.copy(r.c); o.quaternion.copy(r.cq);
+  }
+}
 function loop(now) {
   requestAnimationFrame(loop);
-  let dt = (now - last) / 1000;
+  let raw = (now - last) / 1000;
   last = now;
-  if (dt > 0.05) dt = 0.05;
-  if (dt < 0) dt = 0;
-  // 帧间隔平滑：消除 rAF 抖动造成的卡顿感（大幅变化时立即跟随）
-  if (Math.abs(dt - dtS) > 0.02) dtS = dt; else dtS += (dt - dtS) * 0.25;
-  dt = dtS;
-  frames++; fpsT += dt;
+  if (raw < 0) raw = 0;
+  updateDynRes(raw);
+  const dt = Math.min(raw, 0.1);
+  frames++; fpsT += raw;
   if (fpsT > 1) { fps = frames / fpsT; frames = 0; fpsT = 0; }
   try {
-    tick(dt);
+    renderer.info.reset();
+    const t0 = performance.now();
+    acc += dt;
+    let steps = 0;
+    while (acc >= STEP && steps < 4) { snapPrev(); tick(STEP); acc -= STEP; steps++; }
+    if (steps === 4) acc = Math.min(acc, STEP);
+    const alpha = steps ? clamp(acc / STEP, 0, 1) : 1;
+    if (steps) applyInterp(alpha);
+    drawBullets(steps ? alpha : 1);
+    updateDmgNumbers(dt);
+    const t1 = performance.now();
     if (composer && quality !== "low") composer.render();
     else renderer.render(scene, camera);
+    const t2 = performance.now();
+    if (steps) restoreInterp();
     updateHangar(dt);
+    PERF.n++; PERF.tick += t1 - t0; PERF.render += t2 - t1; const fi = now - (PERF.lastNow || now); PERF.frame += fi; if (fi > PERF.max) PERF.max = fi; PERF.lastNow = now; PERF.tickMax = Math.max(PERF.tickMax || 0, t1 - t0);
+    PERF.calls += renderer.info.render.calls; PERF.tris += renderer.info.render.triangles;
+    if (settings.fps === "on" && (fpsBoxT -= raw) <= 0) {
+      fpsBoxT = 0.5;
+      $("fpsBox").textContent = `${fps.toFixed(0)} FPS · ${(1000 / Math.max(1, fps)).toFixed(1)} ms · ${quality} ×${currentDpr().toFixed(2)} · ${renderer.info.render.calls} calls`;
+    }
   } catch (err) {
     console.error(err);
   }
@@ -2707,6 +2976,8 @@ $("craftGrid").addEventListener("click", (e) => {
 });
 $("shakeSeg").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; SFX.ui(); settings.shake = b.dataset.v; saveSettings(); applySettings(); });
 $("flashSeg").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; SFX.ui(); settings.flash = b.dataset.v; saveSettings(); applySettings(); });
+$("dmgSeg").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; SFX.ui(); settings.dmg = b.dataset.v; saveSettings(); applySettings(); });
+$("fpsSeg").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; SFX.ui(); settings.fps = b.dataset.v; saveSettings(); applySettings(); });
 
 /* ---------------- showcase (截图 / 演示) ---------------- */
 function showcase(lv, opt = {}) {
@@ -2764,15 +3035,90 @@ function showcase(lv, opt = {}) {
   updateHud();
 }
 
-function boot() {
+/* ---------- v5 预热：加载时编译所有着色器、上传所有纹理/几何，消除“第一次出现”时的卡顿 ---------- */
+function levelEnemyTypes(lv) {
+  const set = new Map();
+  for (const w of wavesOf(lv)) if (w.type) set.set(w.type + "|" + JSON.stringify(w.pal || {}), [w.type, w.pal]);
+  set.set("supply|{}", ["supply", null]);
+  return [...set.values()];
+}
+function prewarm(lv = level) {
+  const t0 = performance.now();
+  const holder = new THREE.Group();
+  const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+  holder.position.copy(camera.position).addScaledVector(fwd, 40);
+  let i = 0;
+  const put = (o) => { o.position.set(((i % 8) - 3.5) * 4, Math.floor(i / 8) * 3 - 3, 0); holder.add(o); i++; };
+  for (const [type, pal] of levelEnemyTypes(lv)) { try { put(cloneModel(enemyTemplate(type, pal))); } catch (err) { console.warn("prewarm enemy", type, err); } }
+  for (const t of PICKUP_TYPES) put(cloneModel(pickupTemplate(t)));
+  put(createMissile()); put(createPlasma(0x8a7dff));
+  const hole = createBlackHole(); hole.scale.setScalar(0.2); put(hole);
+  for (const pc of world.prebuiltPieces()) { pc.visible = true; holder.add(pc); }
+  scene.add(holder);
+  // 让各类特效批次都有实例，确保其着色器/缓冲在此刻上传
+  fx.explode(holder.position, { count: 8, big: true, cam: camera });
+  fx.bolt(holder.position, holder.position.clone().add(new THREE.Vector3(5, 2, 0)));
+  fx.hit(holder.position, 0xffffff, 4);
+  fx.update(1 / 120); // 填充批次缓冲
+  try {
+    renderer.compile(scene, camera);
+    drawBullets(1);
+    renderer.render(scene, camera);
+    if (composer && quality !== "low") composer.render();
+  } catch (err) { console.warn("prewarm", err); }
+  scene.remove(holder);
+  for (const pc of world.prebuiltPieces()) holder.remove(pc);
+  fx.clear(); // 预热用的爆炸不能留到正式画面里
+  const ms = performance.now() - t0;
+  PERF.prewarmMs = Math.round(ms);
+  return ms;
+}
+/* 首次运行的快速基准测试（约 1 秒，只在“自动”画质且未测过时执行） */
+function benchmark() {
+  return new Promise((resolve) => {
+    if (qPref !== "auto" || loadBench() || AUTOMATION) { resolve(null); return; }
+    const prev = quality;
+    quality = "high"; resize(); rebuildComposer();
+    const ts = [];
+    let lastT = 0, n = 0;
+    const step = (t) => {
+      if (lastT) ts.push(t - lastT);
+      lastT = t;
+      tick(STEP);
+      if (composer) composer.render(); else renderer.render(scene, camera);
+      if (++n < 50) requestAnimationFrame(step);
+      else {
+        ts.sort((a, b) => a - b);
+        const med = ts[ts.length >> 1] || 16.7;
+        const tier = med <= 18.5 ? "high" : med <= 26 ? "medium" : "low";
+        try { localStorage.setItem(STORAGE_BENCH, tier); } catch { /* ignore */ }
+        quality = prev;
+        PERF.benchMs = +med.toFixed(1);
+        resolve(tier);
+      }
+    };
+    requestAnimationFrame(step);
+  });
+}
+async function boot() {
+  const ld = (k, msg) => { $("ldFill").style.width = Math.round(k * 100) + "%"; if (msg) $("ldMsg").textContent = msg; return new Promise((r) => requestAnimationFrame(() => r())); };
+  await ld(0.1, "正在生成场景…");
   applySettings();
   configurePilots();
-  applyQuality(quality);
-  world.build(1, quality);
+  applyQuality(qPref);
   placePilots(0);
   syncModeUi();
   $("bestVal").textContent = best.toLocaleString();
   updateHud();
+  await ld(0.45, "正在测试性能，自动选择画质…");
+  const tier = await benchmark();
+  if (tier) { applyQuality("auto"); placePilots(0); }
+  await ld(0.75, "正在预热着色器与特效…");
+  prewarm(1);
+  await ld(1, "完成");
+  booted = true;
+  $("loading").classList.add("done");
+  setTimeout(() => $("loading").remove(), 600);
   last = performance.now();
   requestAnimationFrame(loop);
 }
@@ -2811,5 +3157,6 @@ window.__FEIJI = {
   settings, setSetting: (k, v) => { settings[k] = v; saveSettings(); applySettings(); },
   get hangarOpen() { return hangar.open; },
   scene, camera, world, fx,
-  ready: true
+  perf: perfReport, renderer, prewarm, get perfInfo() { return { prewarmMs: PERF.prewarmMs, benchMs: PERF.benchMs, dpr: currentDpr(), quality, qPref }; }, setDynRes: (on) => { dyn.on = on; if (!on) { dyn.scale = 1; resize(); } },
+  get ready() { return booted; }
 };

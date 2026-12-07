@@ -536,10 +536,7 @@ function wrapEnemy(inner, radius, extra = {}) {
   return g;
 }
 function hpBar(g, w = 2.2, y = 1.6) {
-  const bg = M(box(w, 0.12, 0.08), new THREE.MeshBasicMaterial({ color: 0x220000 }), { p: [0, y, 0], cast: false, recv: false });
-  const fg = M(box(w - 0.06, 0.08, 0.09), new THREE.MeshBasicMaterial({ color: 0x66ff99 }), { p: [0, y, 0], cast: false, recv: false });
-  g.add(bg, fg);
-  g.userData.hpBar = fg;
+  // v5：血条改为游戏层统一批量绘制（更大、置顶、按距离缩放），模型里不再自带
   g.userData.hpW = w - 0.06;
 }
 function rotor(r, blades, mat, hub) {
@@ -936,8 +933,8 @@ const _inv = new THREE.Matrix4(), _rel = new THREE.Matrix4();
 export function compactModel(root, min = 4) {
   const keep = new Set();
   const ud = root.userData || {};
-  for (const s of ud.spin || []) keep.add(s.o);
-  for (const f of ud.flap || []) keep.add(f.o);
+  for (const s of Array.isArray(ud.spin) ? ud.spin : []) if (s && s.o) keep.add(s.o);
+  for (const f of Array.isArray(ud.flap) ? ud.flap : []) if (f && f.o) keep.add(f.o);
   if (ud.gun) keep.add(ud.gun);
   if (ud.hpBar) keep.add(ud.hpBar);
   root.traverse((o) => { if (o !== root && (o.name || o.isLight || o.isSprite || o.isPoints || o.isLine || o.isInstancedMesh || o.userData.keep)) keep.add(o); });
@@ -955,7 +952,7 @@ export function compactModel(root, min = 4) {
     }
   };
   walk(root);
-  for (const k of keep) if (!k.isMesh && !k.isLight && k.children?.length > 1 && k !== ud.hpBar) compactModel(k, 2);
+  for (const k of keep) if (k && k.isObject3D && !k.isMesh && !k.isLight && k.children?.length > 1 && k !== ud.hpBar) compactModel(k, 2);
   _inv.copy(root.matrixWorld).invert(); // 递归会覆盖共享的 _inv，这里恢复
   if (victims.length < min) return root;
   for (const m of victims) {

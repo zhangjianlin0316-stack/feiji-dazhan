@@ -241,12 +241,7 @@ export function createGunship(palette = 0x1f8a70) {
   g.add(mesh(cyl(0.28, 0.32, 1.1, 8), dark, { rot: [Math.PI / 2, 0, 0], pos: [-1.1, -0.2, 1.6] }));
   g.add(mesh(cone(0.24, 0.7, 8), glow, { rot: [Math.PI / 2, 0, 0], pos: [1.1, -0.2, 2.25], cast: false }));
   g.add(mesh(cone(0.24, 0.7, 8), glow, { rot: [Math.PI / 2, 0, 0], pos: [-1.1, -0.2, 2.25], cast: false }));
-  const hpBg = mesh(box(2.2, 0.12, 0.08), new THREE.MeshBasicMaterial({ color: 0x220000 }), { pos: [0, 1.5, 0], cast: false, receive: false });
-  const hpFg = mesh(box(2.14, 0.08, 0.09), new THREE.MeshBasicMaterial({ color: 0x66ff99 }), { pos: [0, 1.5, 0], cast: false, receive: false });
-  hpFg.name = "hpFg";
-  g.add(hpBg, hpFg);
-  g.userData.radius = 2.2;
-  g.userData.hpBar = hpFg;
+  g.userData.radius = 2.2; // 血条由游戏层批量绘制
   return g;
 }
 
@@ -605,7 +600,7 @@ export function createBlackHole() {
   disk2.name = "disk2";
   g.add(disk2);
   g.add(mesh(sph(3.0, 32, 20), new THREE.MeshBasicMaterial({ color: 0x6a2aff, transparent: true, opacity: 0.25, blending: THREE.AdditiveBlending, side: THREE.BackSide, depthWrite: false }), { cast: false }));
-  g.add(new THREE.PointLight(0x6a4cff, 12, 60, 1.6));
+  // v5：不再挂点光源（避免运行时灯光数量变化导致着色器重编译）
   return g;
 }
 
@@ -667,7 +662,7 @@ function ebRingTex() {
 const ebMats = new Map();
 /* 敌弹统一样式：品红/粉红发光体 + 白色内核 + 深色描边，固定屏幕尺寸、永远绘制在场景之上 */
 const EB_COLOR = "255,46,160";
-function ebOrbTex() {
+export function ebOrbTex() {
   if (_ebOrb) return _ebOrb;
   const c = document.createElement("canvas"); c.width = c.height = 96;
   const g = c.getContext("2d");

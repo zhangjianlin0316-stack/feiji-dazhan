@@ -1,27 +1,25 @@
 import * as THREE from "three";
+import { BillboardBatch, glowCoreTex, beamTex } from "./batch.js";
 
-const MAX = 520;
+/**
+ * 粒子 / 碎片 / 冲击波 / 闪光 / 烟雾 / 闪电
+ * v5：全部改为批量渲染（每类 1 个 draw call），对象池 + 零每帧分配。
+ */
+const MAX = 900;
 const _v = new THREE.Vector3();
 const _a = new THREE.Vector3();
+const _c = new THREE.Color();
+const _m = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
-const UP = new THREE.Vector3(0, 1, 0);
+const _e = new THREE.Euler();
+const _s = new THREE.Vector3();
 
-function softTex(inner = "rgba(255,255,255,1)", mid = "rgba(255,255,255,0.35)") {
-  const c = document.createElement("canvas");
-  c.width = c.height = 128;
-  const g = c.getContext("2d");
-  const grd = g.createRadialGradient(64, 64, 2, 64, 64, 62);
-  grd.addColorStop(0, inner);
-  grd.addColorStop(0.35, mid);
-  grd.addColorStop(1, "rgba(255,255,255,0)");
-  g.fillStyle = grd;
-  g.fillRect(0, 0, 128, 128);
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  return t;
+function makeParticle() {
+  const p = { position: new THREE.Vector3(), vel: new THREE.Vector3(), color: new THREE.Color(), life: 0, max: 1, size0: 0.2, grav: 4, active: false };
+  p.userData = p; // 兼容旧代码：m.userData.grav = …
+  return p;
 }
 
-/** 粒子 / 碎片 / 冲击波 / 闪光 / 烟雾 / 闪电 */
 export class FX {
   constructor(scene) {
     this.scene = scene;
@@ -31,35 +29,37 @@ export class FX {
     this._t = 0;
     this.offset = new THREE.Vector3();
     this.budget = 1;
-    this.geo = new THREE.SphereGeometry(1, 6, 4);
-    this.pool = [];
-    for (let i = 0; i < MAX; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0xffffff, transparent: true, opacity: 1,
-        blending: THREE.AdditiveBlending, depthWrite: false
-      });
-      const m = new THREE.Mesh(this.geo, mat);
-      m.visible = false;
-      m.frustumCulled = false;
-      scene.add(m);
-      this.pool.push(m);
-    }
-    this.cursor = 0;
 
-    // hot metal debris
+    // 发光粒子（火花、尾焰、碎屑余烬）
+    this.pool = Array.from({ length: MAX }, makeParticle);
+    this.cursor = 0;
+    this.glowTex = glowCoreTex(64, 0.22);
+    this.pBatch = new BillboardBatch(scene, { max: MAX, map: this.glowTex, renderOrder: 20, name: "fxParticles" });
+
+    // 闪光（加色）与烟雾（普通混合）
+    this.sprites = Array.from({ length: 160 }, () => ({ position: new THREE.Vector3(), vel: new THREE.Vector3(), hasVel: false, color: new THREE.Color(), life: 0, max: 1, size: 1, grow: 1, op: 1, smoke: false, active: false }));
+    this.sCursor = 0;
+    this.flashTex = glowCoreTex(64, 0.0, 0.8);
+    this.smokeTex = glowCoreTex(64, 0.0, 0.55);
+    this.flashBatch = new BillboardBatch(scene, { max: 160, map: this.flashTex, renderOrder: 22, name: "fxFlash" });
+    this.smokeBatch = new BillboardBatch(scene, { max: 160, map: this.smokeTex, blending: THREE.NormalBlending, renderOrder: 18, name: "fxSmoke" });
+
+    // 高温金属碎片（3 种形状 × InstancedMesh）
     this.debris = [];
     const dgeos = [new THREE.TetrahedronGeometry(1, 0), new THREE.BoxGeometry(1.4, 0.3, 0.8), new THREE.OctahedronGeometry(0.8, 0)];
-    for (let i = 0; i < 90; i++) {
-      const mat = new THREE.MeshStandardMaterial({ color: 0x3a3a40, metalness: 0.8, roughness: 0.4, emissive: 0xff6a20, emissiveIntensity: 1.6 });
-      const m = new THREE.Mesh(dgeos[i % 3], mat);
-      m.visible = false;
-      m.castShadow = true;
-      scene.add(m);
-      this.debris.push(m);
-    }
+    this.dMat = new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.8, roughness: 0.4, emissive: 0xff6a20, emissiveIntensity: 1.2 });
+    this.dMeshes = dgeos.map((g) => {
+      const im = new THREE.InstancedMesh(g, this.dMat, 40);
+      im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      im.setColorAt(0, _c.set(0x3a3a40));
+      im.count = 0; im.frustumCulled = false; im.name = "fxDebris";
+      scene.add(im);
+      return im;
+    });
+    for (let i = 0; i < 120; i++) this.debris.push({ kind: i % 3, position: new THREE.Vector3(), vel: new THREE.Vector3(), rot: new THREE.Vector3(), spin: new THREE.Vector3(), color: new THREE.Color(), scale: 1, life: 0, max: 1, active: false });
     this.dCursor = 0;
 
-    // shockwave rings
+    // 冲击波环（数量少，保持独立网格）
     this.rings = [];
     const ringGeo = new THREE.RingGeometry(0.82, 1, 48);
     for (let i = 0; i < 14; i++) {
@@ -71,70 +71,59 @@ export class FX {
     }
     this.rCursor = 0;
 
-    // flash + smoke sprites
-    this.flashTex = softTex();
-    this.smokeTex = softTex("rgba(255,255,255,0.75)", "rgba(255,255,255,0.25)");
-    this.sprites = [];
-    for (let i = 0; i < 70; i++) {
-      const mat = new THREE.SpriteMaterial({ map: this.flashTex, color: 0xffffff, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending });
-      const s = new THREE.Sprite(mat);
-      s.visible = false;
-      scene.add(s);
-      this.sprites.push(s);
-    }
-    this.sCursor = 0;
-
-    // lightning segments
-    this.bolts = [];
-    const bgeo = new THREE.CylinderGeometry(1, 1, 1, 5, 1, true);
-    bgeo.translate(0, 0.5, 0);
-    for (let i = 0; i < 220; i++) {
-      const mat = new THREE.MeshBasicMaterial({ color: 0xaaddff, transparent: true, opacity: 1, blending: THREE.AdditiveBlending, depthWrite: false });
-      const m = new THREE.Mesh(bgeo, mat);
-      m.visible = false;
-      m.frustumCulled = false;
-      scene.add(m);
-      this.bolts.push(m);
-    }
+    // 闪电段
+    this.bolts = Array.from({ length: 260 }, () => ({ a: new THREE.Vector3(), d: new THREE.Vector3(), w: 0.1, color: new THREE.Color(), life: 0, max: 1, op: 1, active: false }));
     this.bCursor = 0;
+    this.boltBatch = new BillboardBatch(scene, { max: 260, map: beamTex(), mode: "segment", renderOrder: 24, name: "fxBolts" });
 
+    // 爆炸点光源：数量固定（随画质设置），避免运行时增减灯光导致着色器重编译
     this.burstLights = [];
-    for (let i = 0; i < 6; i++) {
-      const l = new THREE.PointLight(0xffaa55, 0, 40, 2);
-      scene.add(l);
-      this.burstLights.push({ l, t: 0 });
-    }
+    this.setLights(2);
   }
 
   setBudget(mult) { this.budget = mult; }
 
+  /** 清空所有在场特效（预热后/切关时用） */
+  clear() {
+    for (const p of this.pool) p.active = false;
+    for (const s of this.sprites) s.active = false;
+    for (const d of this.debris) d.active = false;
+    for (const s of this.bolts) s.active = false;
+    for (const r of this.rings) r.visible = false;
+    for (const b of this.burstLights) { b.t = 0; b.l.intensity = 0; }
+    this.shake = 0;
+    this.update(0);
+  }
+
+  setLights(n) {
+    while (this.burstLights.length > n) { const b = this.burstLights.pop(); this.scene.remove(b.l); }
+    while (this.burstLights.length < n) {
+      const l = new THREE.PointLight(0xffaa55, 0, 40, 2);
+      this.scene.add(l);
+      this.burstLights.push({ l, t: 0 });
+    }
+  }
+
   spawn(pos, color, speed, life, size, vel = null) {
-    const m = this.pool[this.cursor++ % this.pool.length];
-    m.visible = true;
-    m.position.copy(pos);
-    if (!m.userData.vel) m.userData.vel = new THREE.Vector3();
-    if (vel) m.userData.vel.copy(vel);
-    else m.userData.vel.set(Math.random() * 2 - 1, Math.random() * 2 - 1, Math.random() * 2 - 1).normalize().multiplyScalar(speed);
-    m.userData.life = life;
-    m.userData.max = life;
-    m.userData.size0 = size;
-    m.userData.grav = 4;
-    m.scale.setScalar(size);
-    m.material.color.set(color);
-    m.material.opacity = 1;
-    return m;
+    const p = this.pool[this.cursor++ % MAX];
+    p.active = true;
+    p.position.copy(pos);
+    if (vel) p.vel.copy(vel);
+    else p.vel.set(Math.random() * 2 - 1, Math.random() * 2 - 1, Math.random() * 2 - 1).normalize().multiplyScalar(speed);
+    p.life = p.max = life;
+    p.size0 = size;
+    p.grav = 4;
+    p.color.set(color);
+    return p;
   }
 
   sprite(pos, { color = 0xffffff, size = 4, life = 0.35, grow = 2.5, smoke = false, vel = null, opacity = 1 } = {}) {
     const s = this.sprites[this.sCursor++ % this.sprites.length];
-    s.visible = true;
+    s.active = true;
     s.position.copy(pos);
-    s.material.map = smoke ? this.smokeTex : this.flashTex;
-    s.material.blending = smoke ? THREE.NormalBlending : THREE.AdditiveBlending;
-    s.material.color.set(color);
-    s.material.opacity = opacity;
-    s.scale.setScalar(size);
-    s.userData = { life, max: life, size, grow, op: opacity, vel: vel ? vel.clone() : null };
+    s.color.set(color);
+    s.life = s.max = life; s.size = size; s.grow = grow; s.op = opacity; s.smoke = smoke;
+    s.hasVel = !!vel; if (vel) s.vel.copy(vel);
     return s;
   }
 
@@ -147,32 +136,30 @@ export class FX {
     r.material.color.set(color);
     r.material.opacity = 0.9;
     r.scale.setScalar(0.5);
-    r.userData = { life, max: life, size };
+    r.userData.life = life; r.userData.max = life; r.userData.size = size;
   }
 
   debrisBurst(pos, n = 8, speed = 18, color = 0x3a3a40) {
     n = Math.round(n * this.budget);
     for (let i = 0; i < n; i++) {
-      const m = this.debris[this.dCursor++ % this.debris.length];
-      m.visible = true;
-      m.position.copy(pos);
-      m.scale.setScalar(0.15 + Math.random() * 0.35);
-      m.material.color.set(color);
-      m.material.emissiveIntensity = 1.8;
-      m.userData.vel = new THREE.Vector3(Math.random() * 2 - 1, Math.random() * 1.6 - 0.3, Math.random() * 2 - 1).normalize().multiplyScalar(speed * (0.4 + Math.random()));
-      m.userData.spin = new THREE.Vector3(Math.random() * 12 - 6, Math.random() * 12 - 6, Math.random() * 12 - 6);
-      m.userData.life = 1.1 + Math.random() * 0.8;
-      m.userData.max = m.userData.life;
+      const d = this.debris[this.dCursor++ % this.debris.length];
+      d.active = true;
+      d.position.copy(pos);
+      d.scale = 0.15 + Math.random() * 0.35;
+      d.color.set(color);
+      d.vel.set(Math.random() * 2 - 1, Math.random() * 1.6 - 0.3, Math.random() * 2 - 1).normalize().multiplyScalar(speed * (0.4 + Math.random()));
+      d.spin.set(Math.random() * 12 - 6, Math.random() * 12 - 6, Math.random() * 12 - 6);
+      d.rot.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+      d.life = d.max = 1.1 + Math.random() * 0.8;
     }
   }
 
   explode(pos, { color = 0xff8844, count = 28, speed = 18, life = 0.55, size = 0.28, big = false, cam = null, debris = true } = {}) {
-    const n = Math.min(Math.round(count * this.budget), this.pool.length);
+    const n = Math.min(Math.round(count * this.budget), MAX >> 1);
     for (let i = 0; i < n; i++) {
       const s = speed * (0.35 + Math.random());
       this.spawn(pos, color, s, life * (0.6 + Math.random() * 0.6), size * (0.5 + Math.random()));
     }
-    // 暖色核心闪光（柔和、短促，不再是大面积白闪）
     const fs = this.flashScale;
     this.sprite(pos, { color: 0xffd8a8, size: (big ? 10 : 4) * (0.7 + 0.3 * fs), life: big ? 0.32 : 0.18, grow: 1.9, opacity: 0.55 * fs + 0.15 });
     this.sprite(pos, { color, size: big ? 16 : 6, life: big ? 0.55 : 0.28, grow: 1.5, opacity: 0.45 });
@@ -192,11 +179,13 @@ export class FX {
     } else if (count >= 18) {
       this.shockwave(pos, color, 7, 0.35, cam);
     }
-    const slot = this.burstLights.find((b) => b.t <= 0) || this.burstLights[0];
-    slot.l.position.copy(pos);
-    slot.l.color.set(color);
-    slot.l.intensity = (big ? 9 : 3.5) * (0.5 + 0.5 * this.flashScale);
-    slot.t = big ? 0.5 : 0.25;
+    if (this.burstLights.length) {
+      const slot = this.burstLights.find((b) => b.t <= 0) || this.burstLights[0];
+      slot.l.position.copy(pos);
+      slot.l.color.set(color);
+      slot.l.intensity = (big ? 9 : 3.5) * (0.5 + 0.5 * this.flashScale);
+      slot.t = big ? 0.5 : 0.25;
+    }
     this.addShake(big ? 0.45 : 0.1);
   }
 
@@ -208,30 +197,31 @@ export class FX {
     for (let i = 0; i < 8; i++) this.spawn(pos, color, 10, 0.25, 0.1);
   }
 
+  /** 命中火花：一圈短促的亮点 + 一个小闪光，标出命中位置 */
+  hit(pos, color = 0xffe0a0, n = 6) {
+    for (let i = 0; i < n; i++) this.spawn(pos, i & 1 ? 0xffffff : color, 14 + Math.random() * 10, 0.16 + Math.random() * 0.1, 0.12);
+    this.sprite(pos, { color, size: 2.6, life: 0.12, grow: 1.6, opacity: 0.85 });
+  }
+
   /** jagged lightning from a to b */
   bolt(a, b, color = 0xaaddff, width = 0.09) {
     const segs = 7;
-    let prev = a.clone();
-    const dir = _a.subVectors(b, a);
-    const len = dir.length();
+    const len = _a.subVectors(b, a).length();
+    _s.copy(a);
     for (let i = 1; i <= segs; i++) {
       const t = i / segs;
-      const p = a.clone().addScaledVector(dir, t);
-      if (i < segs) p.add(new THREE.Vector3((Math.random() - 0.5), (Math.random() - 0.5), (Math.random() - 0.5)).multiplyScalar(len * 0.12));
-      for (const w of [width, width * 2.8]) {
-        const m = this.bolts[this.bCursor++ % this.bolts.length];
-        const d = _v.subVectors(p, prev);
-        const l = d.length();
-        m.visible = true;
-        m.position.copy(prev);
-        _q.setFromUnitVectors(UP, d.normalize());
-        m.quaternion.copy(_q);
-        m.scale.set(w, l, w);
-        m.material.color.set(w === width ? 0xffffff : color);
-        m.material.opacity = w === width ? 1 : 0.45;
-        m.userData = { life: 0.13, max: 0.13, op: m.material.opacity };
+      _v.copy(a).lerp(b, t);
+      if (i < segs) _v.x += (Math.random() - 0.5) * len * 0.12, _v.y += (Math.random() - 0.5) * len * 0.12, _v.z += (Math.random() - 0.5) * len * 0.12;
+      for (let k = 0; k < 2; k++) {
+        const s = this.bolts[this.bCursor++ % this.bolts.length];
+        s.active = true;
+        s.a.copy(_s); s.d.subVectors(_v, _s);
+        s.w = k ? width * 5 : width * 2;
+        s.color.set(k ? color : 0xffffff);
+        s.op = k ? 0.5 : 1;
+        s.life = s.max = 0.13;
       }
-      prev = p;
+      _s.copy(_v);
     }
   }
 
@@ -239,29 +229,40 @@ export class FX {
     this.shake *= Math.pow(0.03, dt);
     if (this.shake < 0.01) this.shake = 0;
     this._t += dt;
-    for (const m of this.pool) {
-      if (!m.visible) continue;
-      m.userData.life -= dt;
-      if (m.userData.life <= 0) { m.visible = false; continue; }
-      m.position.addScaledVector(m.userData.vel, dt);
-      m.userData.vel.y -= m.userData.grav * dt;
-      m.userData.vel.multiplyScalar(0.98);
-      const k = m.userData.life / m.userData.max;
-      m.material.opacity = k;
-      m.scale.setScalar(m.userData.size0 * (0.4 + k * 0.8));
+    const pb = this.pBatch; pb.begin();
+    for (const p of this.pool) {
+      if (!p.active) continue;
+      p.life -= dt;
+      if (p.life <= 0) { p.active = false; continue; }
+      p.position.addScaledVector(p.vel, dt);
+      p.vel.y -= p.grav * dt;
+      p.vel.multiplyScalar(0.98);
+      const k = p.life / p.max;
+      const sz = p.size0 * (0.4 + k * 0.8) * 2.8;
+      pb.push(p.position.x, p.position.y, p.position.z, sz, sz, p.color, k);
     }
-    for (const m of this.debris) {
-      if (!m.visible) continue;
-      const u = m.userData;
-      u.life -= dt;
-      if (u.life <= 0) { m.visible = false; continue; }
-      u.vel.y -= 22 * dt;
-      u.vel.multiplyScalar(Math.pow(0.6, dt));
-      m.position.addScaledVector(u.vel, dt);
-      m.rotation.x += u.spin.x * dt; m.rotation.y += u.spin.y * dt; m.rotation.z += u.spin.z * dt;
-      m.material.emissiveIntensity = 1.8 * (u.life / u.max);
-      if (Math.random() < 0.35 * this.budget) this.spawn(m.position, 0xff8a3a, 0.5, 0.25, 0.12);
+    // 碎片
+    for (const im of this.dMeshes) im.count = 0;
+    for (const d of this.debris) {
+      if (!d.active) continue;
+      d.life -= dt;
+      if (d.life <= 0) { d.active = false; continue; }
+      d.vel.y -= 22 * dt;
+      d.vel.multiplyScalar(Math.pow(0.6, dt));
+      d.position.addScaledVector(d.vel, dt);
+      d.rot.addScaledVector(d.spin, dt);
+      const k = d.life / d.max;
+      const im = this.dMeshes[d.kind];
+      if (im.count >= 40) continue;
+      _q.setFromEuler(_e.set(d.rot.x, d.rot.y, d.rot.z));
+      _m.compose(d.position, _q, _s.setScalar(d.scale * (0.5 + 0.5 * k)));
+      im.setMatrixAt(im.count, _m);
+      im.setColorAt(im.count, d.color);
+      im.count++;
+      if (Math.random() < 0.35 * this.budget) this.spawn(d.position, 0xff8a3a, 0.5, 0.25, 0.12);
     }
+    for (const im of this.dMeshes) { im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true; im.visible = im.count > 0; }
+    pb.end();
     for (const r of this.rings) {
       if (!r.visible) continue;
       const u = r.userData;
@@ -271,22 +272,25 @@ export class FX {
       r.scale.setScalar(0.5 + u.size * (1 - Math.pow(1 - k, 3)));
       r.material.opacity = 0.9 * (1 - k);
     }
+    const fb = this.flashBatch, sb = this.smokeBatch; fb.begin(); sb.begin();
     for (const s of this.sprites) {
-      if (!s.visible) continue;
-      const u = s.userData;
-      u.life -= dt;
-      if (u.life <= 0) { s.visible = false; continue; }
-      const k = 1 - u.life / u.max;
-      s.scale.setScalar(u.size * (1 + (u.grow - 1) * k));
-      s.material.opacity = u.op * (1 - k);
-      if (u.vel) s.position.addScaledVector(u.vel, dt);
+      if (!s.active) continue;
+      s.life -= dt;
+      if (s.life <= 0) { s.active = false; continue; }
+      const k = 1 - s.life / s.max;
+      const sz = s.size * (1 + (s.grow - 1) * k);
+      if (s.hasVel) s.position.addScaledVector(s.vel, dt);
+      (s.smoke ? sb : fb).push(s.position.x, s.position.y, s.position.z, sz, sz, s.color, s.op * (1 - k));
     }
-    for (const m of this.bolts) {
-      if (!m.visible) continue;
-      m.userData.life -= dt;
-      if (m.userData.life <= 0) { m.visible = false; continue; }
-      m.material.opacity = m.userData.op * (m.userData.life / m.userData.max);
+    fb.end(); sb.end();
+    const bb = this.boltBatch; bb.begin();
+    for (const s of this.bolts) {
+      if (!s.active) continue;
+      s.life -= dt;
+      if (s.life <= 0) { s.active = false; continue; }
+      bb.push(s.a.x, s.a.y, s.a.z, s.w, 1, s.color, s.op * (s.life / s.max), s.d.x, s.d.y, s.d.z);
     }
+    bb.end();
     for (const b of this.burstLights) {
       if (b.t > 0) {
         b.t -= dt;
