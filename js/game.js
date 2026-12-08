@@ -8,6 +8,7 @@ import { SMAAPass } from "three/addons/postprocessing/SMAAPass.js";
 import { FXAAShader } from "three/addons/shaders/FXAAShader.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { SFX } from "./audio.js";
+import { Music, TRACKS } from "./music.js";
 import { FX } from "./fx.js";
 import { BillboardBatch, tracerTex } from "./batch.js";
 import { World, LEVELS } from "./world.js";
@@ -33,6 +34,35 @@ const STORAGE_Q = "feiji-dazhan-quality";
 const STORAGE_MODE = "feiji-dazhan-mode";
 const STORAGE_SET = "feiji-dazhan-settings";
 const STORAGE_CRAFT = "feiji-dazhan-aircraft";
+const STORAGE_UNLOCK = "feiji-dazhan-unlock-v7";
+const STORAGE_CLEAR = "feiji-dazhan-clear-v7";
+
+/* ======================= v7 难度系统 =======================
+   hp 敌机血量 · bs 敌弹速度 · fire 射速 · count 每波数量 · spawn 波次密度 · bossHp 首领血量 · bossCd 首领开火间隔
+   extra 弹幕额外子弹数 · lives 生命数 · score 分数倍率 · drop 道具掉率 · life 生命/护盾类道具权重 · elite 每几波一次精英波 · minis 关中小首领个数 */
+const DIFFS = {
+  easy:   { name: "简单", hp: 0.75, bs: 0.82, fire: 0.72, count: 0.8, spawn: 0.85, bossHp: 0.75, bossCd: 1.3, extra: -1, lives: 5, bombs: 4, cap: 60, score: 0.75, drop: 1.15, life: 1.3, elite: 7, minis: 1, supply: 20, color: "#7dffb0", desc: "敌人更少、更慢，5 条命 · 适合熟悉操作" },
+  normal: { name: "普通", hp: 1.2, bs: 1.0, fire: 1.0, count: 1.0, spawn: 1.0, bossHp: 1.25, bossCd: 1.0, extra: 0, lives: 3, bombs: 3, cap: 72, score: 1, drop: 0.85, life: 0.75, elite: 5, minis: 1, supply: 26, color: "#f4d27a", desc: "有挑战但公平 · 3 条命 · 被击落会损失火力" },
+  hard:   { name: "困难", hp: 1.55, bs: 1.16, fire: 1.35, count: 1.25, spawn: 1.2, bossHp: 1.5, bossCd: 0.82, extra: 1, lives: 3, bombs: 2, cap: 95, score: 1.6, drop: 0.72, life: 0.55, elite: 4, minis: 2, supply: 30, color: "#ffa060", desc: "弹幕更密更快、精英波更多 · 分数 ×1.6" },
+  hell:   { name: "地狱", hp: 2.0, bs: 1.26, fire: 1.6, count: 1.5, spawn: 1.4, bossHp: 1.95, bossCd: 0.68, extra: 2, lives: 3, bombs: 2, cap: 115, score: 2.5, drop: 0.6, life: 0.4, elite: 3, minis: 2, supply: 36, color: "#ff6a6a", desc: "3 条命、2 枚炸弹 · 满屏弹幕但始终留有空隙 · 分数 ×2.5" }
+};
+const DIFF_IDS = Object.keys(DIFFS);
+let D = DIFFS.normal;
+/* 关内动态难度：随关卡序号与关内进度递增 */
+let rampK = 1;
+function allyN() { return Math.max(1, pilots.filter((p) => p.enabled).length); }
+/** 友军数量补偿：双人 / AI 队友越多，敌人越多越硬，避免被碾压 */
+function allyK(kind) {
+  const n = allyN() - 1;
+  return kind === "count" ? 1 + 0.32 * n : kind === "hp" ? 1 + 0.3 * n : kind === "boss" ? 1 + 0.6 * n : 1 + 0.12 * n;
+}
+function lvTier(lv = level) { return 1 + (lv - 1) * 0.45; }
+function bulletMul() { return D.bs * (1 + (level - 1) * 0.02) * (0.97 + 0.08 * clamp(distance / Math.max(1, levelLen()), 0, 1)); }
+function fireMul() { return D.fire * (1 + (level - 1) * 0.04) * rampK * allyK("fire"); }
+function loadUnlock() { try { return clamp(parseInt(localStorage.getItem(STORAGE_UNLOCK) || "1", 10) || 1, 1, 11); } catch { return 1; } }
+function saveUnlock(n) { try { localStorage.setItem(STORAGE_UNLOCK, String(n)); } catch { /* ignore */ } }
+function loadClears() { try { return JSON.parse(localStorage.getItem(STORAGE_CLEAR) || "{}") || {}; } catch { return {}; } }
+function saveClears(v) { try { localStorage.setItem(STORAGE_CLEAR, JSON.stringify(v)); } catch { /* ignore */ } }
 const QUALITIES = ["ultra", "high", "medium", "low"];
 /* v6：经典竖版俯视布局。所有战斗单位都在 y = PY 的水平“战斗平面”上，屏幕上方 = 飞行方向（-Z）。
    战斗坐标系静止（scrollZ 恒为 0，玩家行在 z = 0），只有背景在向下卷动（bgZ）。所有碰撞都是平面内的 2D 判定。 */
@@ -86,12 +116,13 @@ function autoTier() {
   return a === "ultra" || a === "high" ? "medium" : a; // 基准测试前保守取「中」
 }
 function loadMode() {
-  try { const m = JSON.parse(localStorage.getItem(STORAGE_MODE) || "{}"); return { players: m.players === 2 ? 2 : 1, ai: [0, 1, 2].includes(m.ai) ? m.ai : 1 }; } catch { return { players: 1, ai: 1 }; }
+  try { const m = JSON.parse(localStorage.getItem(STORAGE_MODE) || "{}"); return { players: m.players === 2 ? 2 : 1, ai: [0, 1, 2].includes(m.ai) ? m.ai : 1, diff: DIFF_IDS.includes(m.diff) ? m.diff : "normal" }; } catch { return { players: 1, ai: 1, diff: "normal" }; }
 }
 function saveMode() { try { localStorage.setItem(STORAGE_MODE, JSON.stringify(mode)); } catch { /* ignore */ } }
 /* 护眼设置：屏幕震动 开/关，闪光效果 弱/关（默认柔和） */
 function loadSettings() {
-  try { const v = JSON.parse(localStorage.getItem(STORAGE_SET) || "{}"); return { shake: v.shake === "off" ? "off" : "on", flash: v.flash === "off" ? "off" : "weak", dmg: v.dmg === "off" ? "off" : "on", fps: v.fps === "on" ? "on" : "off" }; } catch { return { shake: "on", flash: "weak", dmg: "on", fps: "off" }; }
+  const vol = (x, d) => (typeof x === "number" && x >= 0 && x <= 1 ? x : d);
+  try { const v = JSON.parse(localStorage.getItem(STORAGE_SET) || "{}"); return { shake: v.shake === "off" ? "off" : "on", flash: v.flash === "off" ? "off" : "weak", dmg: v.dmg === "off" ? "off" : "on", fps: v.fps === "on" ? "on" : "off", music: vol(v.music, 0.6), sfx: vol(v.sfx, 0.8), mute: !!v.mute }; } catch { return { shake: "on", flash: "weak", dmg: "on", fps: "off", music: 0.6, sfx: 0.8, mute: false }; }
 }
 function saveSettings() { try { localStorage.setItem(STORAGE_SET, JSON.stringify(settings)); } catch { /* ignore */ } }
 const settings = loadSettings();
@@ -392,7 +423,7 @@ const aliveHumans = () => humans().filter((p) => p.state === "alive");
 
 function resetPilot(p) {
   p.state = "alive"; p.respawnT = 0;
-  p.lives = 3; p.hp = p.maxHp = AI_MAX_HP; p.bombs = p.human ? 3 : 1; p.score = 0; p.kills = 0;
+  p.lives = (DIFFS[mode.diff] || DIFFS.normal).lives; p.hp = p.maxHp = AI_MAX_HP; p.bombs = p.human ? ((DIFFS[mode.diff] || DIFFS.normal).bombs ?? 3) : 1; p.score = 0; p.kills = 0;
   p.invuln = 2; p.shield = p.craft ? p.craft.armor : 0; p.power = 1; p.spread = 0; p.laser = 0; p.missile = 0; p.wingCount = 0;
   p.timers = {}; p.ult = 0; p.ultT = 0; p.fireCd = 0; p.missileCd = 0; p.chainCd = 0; p.plasmaCd = 0;
   p.vx = p.vy = 0;
@@ -434,6 +465,13 @@ let best = loadBest();
 let time = 0;
 let introT = 0;
 let boss = null;
+let miniBoss = null;
+/* v7：游戏时间计时器（暂停/慢动作时同步暂停；换关清空，避免跨关触发） */
+let later = [];
+function after(sec, fn) { later.push({ t: sec, fn }); }
+function updateLater(dt) {
+  for (let i = later.length - 1; i >= 0; i--) { const L = later[i]; L.t -= dt; if (L.t <= 0) { later.splice(i, 1); try { L.fn(); } catch (err) { console.error(err); } } }
+}
 let forward = 78;
 let scrollZ = 0;
 let slowT = 0;
@@ -481,6 +519,7 @@ function addTimer(p, key, sec) {
 }
 
 function resetRun() {
+  stats.bossDur = null; stats.miniDur = []; stats.hits = 0; stats.minis = 0; stats.minisKilled = 0; stats.hitBullet = 0; stats.hitRam = 0; stats.bossKills = 0;
   team.score = 0;
   team.coins = 0;
   for (const p of pilots) resetPilot(p);
@@ -493,6 +532,7 @@ function resetRun() {
 }
 
 function clearEntities() {
+  later = [];
   for (const arr of [bullets, ebullets, enemies, pickups, coins, missiles, holes]) {
     for (const e of arr) scene.remove(e.mesh);
     arr.length = 0;
@@ -526,100 +566,58 @@ function levelSpeed(lv = level) { return 22 + lv * 2; }
 function distK(lv = level) { return TIME_K * levelSpeed(lv) / (74 + lv * 7); }
 function levelLen(lv = level) { return LEVELS[lv - 1].length * distK(lv); }
 
-/* ---------------- waves ---------------- */
+/* ---------------- waves ----------------
+   v7：每关一个波次脚本 [阵型, 机型, 数量]，按难度自动加密（插入额外波次）、按人数加量，
+   每 N 波一次精英波，关卡中段出现小首领（困难/地狱两次）。 */
+const PALS = {
+  1: { scout: 0x7a8290, fighter: 0x5a6270, gun: 0x5a6a5a, heli: 0x4a5a48, bomber: 0x5a6a48, inter: 0x3a3e46 },
+  2: { scout: 0x6a7a88, fighter: 0x4a5a6a, gun: 0x4a6a6a, heli: 0x3a5a6a, bomber: 0x4a5a6a, inter: 0x2a3a4a },
+  3: { scout: 0x4a5266, fighter: 0x2e3444, gun: 0x3a4250, heli: 0x2a3040, bomber: 0x343a48, inter: 0x22262e },
+  4: { scout: 0xb09060, fighter: 0x9a7a4a, gun: 0x8a7048, heli: 0x8a6a40, bomber: 0x7a6038, inter: 0x6a5030 },
+  5: { scout: 0xd0dce8, fighter: 0xa8b8c8, gun: 0x8aa0b4, heli: 0x98aabb, bomber: 0x8090a0, inter: 0x6a7a8a, bat: 0x7a90b0 },
+  6: { scout: 0x6a5e56, fighter: 0x5a4a40, gun: 0x6d5a4a, heli: 0x5a4a3a, bomber: 0x4a3a2a, inter: 0x3a2e28 },
+  7: { scout: 0x5a6a3a, fighter: 0x4a5a30, gun: 0x4a5a3a, heli: 0x3a4a2a, bomber: 0x4a5030, inter: 0x2a3420, bat: 0x3a4a2a },
+  8: { scout: 0xc8ccd8, fighter: 0x9aa4b8, gun: 0x8a96aa, heli: 0x8a96aa, bomber: 0x7a8698, inter: 0x5a6478, bat: 0x6a7890, ray: 0x4a5468 },
+  9: { scout: 0x6a7088, fighter: 0x4a5070, gun: 0x50607a, bat: 0x3a4060, inter: 0x2a2e48 },
+  10: { scout: 0x707480, fighter: 0x40465a, gun: 0x3a5a5a, bat: 0x4a4658, ray: 0x2a3040, inter: 0x2a2a34 },
+  11: { scout: 0x4a3060, fighter: 0x3a2450, gun: 0x4a2a5a, heli: 0x3a2450, bomber: 0x3a2450, bat: 0x3a2050, ray: 0x2a1440, inter: 0x241430 }
+};
+const WAVES = {
+  1: [["v", "scout", 5], ["line", "scout", 7], ["pair", "fighter", 2], ["heli", "heli", 2], ["sine", "scout", 8], ["dive", "interceptor", 4], ["gun", "gunship", 1], ["v", "scout", 7], ["bomber", "bomber", 1], ["mix", "mix", 6], ["line", "fighter", 4], ["gun", "gunship", 2], ["heli", "heli", 3], ["swarm", "scout", 12]],
+  2: [["line", "drone", 8], ["ships", "ship", 2], ["v", "scout", 6], ["sine", "drone", 10], ["pair", "fighter", 3], ["ships", "ship", 3], ["gun", "gunship", 1], ["heli", "heli", 3], ["surround", "drone", 8], ["bomber", "bomber", 2], ["ships", "ship", 2], ["line", "fighter", 4], ["dive", "interceptor", 5], ["mix", "mix", 8], ["swarm", "drone", 14], ["v", "fighter", 5]],
+  3: [["line", "drone", 8], ["turret", "turret", 4], ["pair", "fighter", 3], ["dive", "interceptor", 5], ["heli", "heli", 3], ["sine", "scout", 9], ["turret", "turret", 5], ["gun", "gunship", 2], ["surround", "drone", 10], ["bomber", "bomber", 2], ["v", "fighter", 5], ["swarm", "drone", 14], ["dive", "interceptor", 7], ["heli", "heli", 3], ["mix", "mix", 9]],
+  4: [["v", "scout", 7], ["glide", "wyrm", 5], ["turret", "turret", 4], ["heli", "heli", 3], ["dive", "interceptor", 6], ["gun", "gunship", 2], ["glide", "wyrm", 7], ["sine", "scout", 10], ["turret", "turret", 6], ["bomber", "bomber", 2], ["pair", "fighter", 4], ["swarm", "drone", 14], ["glide", "wyrm", 9], ["mix", "mix", 9], ["gun", "gunship", 3]],
+  5: [["line", "fighter", 4], ["weave", "starbat", 6], ["ships", "ship", 2], ["dive", "interceptor", 6], ["v", "scout", 8], ["heli", "heli", 3], ["weave", "starbat", 8], ["ships", "ship", 3], ["gun", "gunship", 2], ["surround", "saucer", 6], ["swarm", "drone", 14], ["bomber", "bomber", 2], ["weave", "starbat", 10], ["pair", "fighter", 4], ["mix", "mix", 10]],
+  6: [["dive", "scout", 6], ["lavat", "lavaturret", 4], ["glide", "wyrm", 5], ["swarm", "drone", 10], ["gun", "gunship", 2], ["lavat", "lavaturret", 5], ["v", "scout", 9], ["glide", "wyrm", 7], ["dive", "interceptor", 6], ["bomber", "bomber", 2], ["lavat", "lavaturret", 6], ["mix", "mix", 8], ["glide", "wyrm", 9], ["heli", "heli", 3], ["line", "fighter", 5]],
+  7: [["heli", "heli", 3], ["glide", "wyrm", 6], ["turret", "turret", 5], ["swarm", "drone", 12], ["weave", "starbat", 7], ["pair", "fighter", 4], ["glide", "wyrm", 8], ["bomber", "bomber", 2], ["turret", "turret", 6], ["heli", "heli", 4], ["gun", "gunship", 2], ["weave", "starbat", 10], ["dive", "interceptor", 7], ["mix", "mix", 10], ["glide", "wyrm", 10]],
+  8: [["dive", "interceptor", 6], ["line", "fighter", 5], ["v", "saucer", 5], ["sine", "scout", 10], ["glide", "voidray", 4], ["bomber", "bomber", 2], ["weave", "starbat", 8], ["gun", "gunship", 2], ["dive", "interceptor", 8], ["surround", "saucer", 6], ["glide", "voidray", 6], ["pair", "fighter", 4], ["swarm", "drone", 16], ["gun", "gunship", 3], ["mix", "mix", 10]],
+  9: [["line", "saucer", 5], ["weave", "starbat", 6], ["sine", "drone", 10], ["v", "scout", 7], ["weave", "starbat", 8], ["gun", "gunship", 2], ["surround", "saucer", 6], ["dive", "interceptor", 6], ["weave", "starbat", 10], ["swarm", "drone", 12], ["gun", "gunship", 2], ["mix", "mix", 9], ["v", "saucer", 6], ["weave", "starbat", 10], ["swarm", "saucer", 8]],
+  10: [["turret", "turret", 4], ["glide", "voidray", 4], ["line", "drone", 8], ["weave", "starbat", 6], ["turret", "turret", 6], ["v", "saucer", 5], ["glide", "voidray", 6], ["gun", "gunship", 2], ["dive", "interceptor", 6], ["swarm", "drone", 12], ["turret", "turret", 6], ["surround", "saucer", 6], ["glide", "voidray", 8], ["mix", "mix", 10]],
+  11: [["glide", "voidray", 6], ["weave", "starbat", 8], ["surround", "saucer", 6], ["turret", "turret", 6], ["glide", "wyrm", 8], ["dive", "interceptor", 8], ["gun", "gunship", 3], ["swarm", "drone", 16], ["glide", "voidray", 8], ["heli", "heli", 4], ["weave", "starbat", 12], ["bomber", "bomber", 3], ["surround", "saucer", 8], ["mix", "mix", 12], ["glide", "voidray", 10], ["gun", "gunship", 3]]
+};
+/* 每关小首领：放大的重型机 + 环形/扇形/瞄准组合弹幕 */
+const MINI = {
+  1: ["bomber", "重型轰炸机「雷鸟」"], 2: ["gunship", "炮艇「海鹰」"], 3: ["heli", "武装直升机「夜枭」"], 4: ["wyrm", "沙虫「噬沙」"],
+  5: ["bomber", "冰原轰炸机「白熊」"], 6: ["gunship", "熔岩炮艇「炎蛟」"], 7: ["wyrm", "林蛇「青鳞」"], 8: ["saucer", "高空碟「穹顶」"],
+  9: ["voidray", "星鳐「幽光」"], 10: ["saucer", "母舰卫士「守望」"], 11: ["voidray", "虚空鳐「裂魂」"]
+};
 function wavesOf(lv) {
-  const w = [];
-  // 每关的敌机涂装
-  const pal = [
-    null,
-    { scout: 0x7a8290, fighter: 0x5a6270, gun: 0x5a6a5a, heli: 0x4a5a48, bomber: 0x5a6a48, inter: 0x3a3e46 },
-    { scout: 0x6a7a88, fighter: 0x4a5a6a, gun: 0x4a6a6a, heli: 0x3a5a6a, bomber: 0x4a5a6a, inter: 0x2a3a4a },
-    { scout: 0x6a5e56, fighter: 0x5a4a40, gun: 0x6d5a4a, heli: 0x5a4a3a, bomber: 0x4a3a2a, inter: 0x3a2e28 },
-    { scout: 0x6a7088, fighter: 0x4a5070, gun: 0x50607a, bat: 0x3a4060, inter: 0x2a2e48 },
-    { scout: 0x707480, fighter: 0x40465a, gun: 0x3a5a5a, bat: 0x4a4658, ray: 0x2a3040, inter: 0x2a2a34 }
-  ][lv];
-  const dk = distK(lv);
-  const push = (at, form, type, n) => w.push({ at: at * dk, form, type, n, pal });
-  if (lv === 1) {
-    push(140, "v", "scout", 5);
-    push(320, "line", "scout", 7);
-    push(480, "pair", "fighter", 2);
-    push(640, "heli", "heli", 2);
-    push(820, "sine", "scout", 8);
-    push(960, "dive", "interceptor", 4);
-    push(1100, "gun", "gunship", 1);
-    push(1280, "v", "scout", 7);
-    push(1420, "bomber", "bomber", 1);
-    push(1560, "mix", "mix", 6);
-    push(1720, "line", "fighter", 4);
-    push(1900, "gun", "gunship", 2);
-    push(2050, "heli", "heli", 3);
-    push(2200, "swarm", "scout", 12);
-  } else if (lv === 2) {
-    push(120, "line", "drone", 8);
-    push(260, "ships", "ship", 2);
-    push(400, "v", "scout", 6);
-    push(560, "sine", "drone", 10);
-    push(720, "pair", "fighter", 3);
-    push(860, "ships", "ship", 3);
-    push(1000, "gun", "gunship", 1);
-    push(1150, "heli", "heli", 3);
-    push(1320, "surround", "drone", 8);
-    push(1480, "bomber", "bomber", 2);
-    push(1640, "ships", "ship", 2);
-    push(1780, "line", "fighter", 4);
-    push(1950, "dive", "interceptor", 5);
-    push(2150, "mix", "mix", 8);
-    push(2350, "swarm", "drone", 14);
-    push(2500, "v", "fighter", 5);
-  } else if (lv === 3) {
-    push(100, "dive", "scout", 6);
-    push(240, "lavat", "lavaturret", 4);
-    push(380, "glide", "wyrm", 5);
-    push(560, "swarm", "drone", 10);
-    push(720, "gun", "gunship", 2);
-    push(880, "lavat", "lavaturret", 5);
-    push(1000, "v", "scout", 9);
-    push(1150, "glide", "wyrm", 7);
-    push(1320, "dive", "interceptor", 6);
-    push(1480, "bomber", "bomber", 2);
-    push(1640, "lavat", "lavaturret", 6);
-    push(1850, "mix", "mix", 8);
-    push(2050, "glide", "wyrm", 9);
-    push(2250, "heli", "heli", 3);
-    push(2400, "line", "fighter", 5);
-  } else if (lv === 4) {
-    push(120, "line", "saucer", 5);
-    push(280, "weave", "starbat", 6);
-    push(440, "sine", "drone", 10);
-    push(600, "v", "scout", 7);
-    push(760, "weave", "starbat", 8);
-    push(920, "gun", "gunship", 2);
-    push(1100, "surround", "saucer", 6);
-    push(1280, "dive", "interceptor", 6);
-    push(1450, "weave", "starbat", 10);
-    push(1650, "swarm", "drone", 12);
-    push(1850, "gun", "gunship", 2);
-    push(2050, "mix", "mix", 9);
-    push(2250, "v", "saucer", 6);
-    push(2450, "weave", "starbat", 10);
-    push(2650, "swarm", "saucer", 8);
-  } else {
-    push(80, "turret", "turret", 4);
-    push(240, "glide", "voidray", 4);
-    push(400, "line", "drone", 8);
-    push(560, "weave", "starbat", 6);
-    push(720, "turret", "turret", 6);
-    push(880, "v", "saucer", 5);
-    push(1040, "glide", "voidray", 6);
-    push(1200, "gun", "gunship", 2);
-    push(1360, "dive", "interceptor", 6);
-    push(1520, "swarm", "drone", 12);
-    push(1680, "turret", "turret", 6);
-    push(1840, "surround", "saucer", 6);
-    push(1980, "glide", "voidray", 8);
-    push(2150, "mix", "mix", 10);
-  }
+  const pal = PALS[lv] || PALS[1];
+  const base = (WAVES[lv] || WAVES[1]).map(([form, type, n]) => ({ form, type, n }));
+  // 难度越高插入越多额外波次（从本关波次中随机复制，避开开场两波）
+  const list = base.slice();
+  const extra = Math.max(0, Math.round(base.length * (D.spawn - 1)));
+  for (let k = 0; k < extra; k++) { const src = base[irand(2, base.length - 1)]; list.splice(irand(3, list.length), 0, { ...src }); }
+  if (D.spawn < 1) for (let k = Math.round(base.length * (1 - D.spawn)); k > 0; k--) list.splice(irand(3, list.length - 2), 1);
+  const len = levelLen(lv), start = 110 * distK(lv), end = len * 0.93;
+  const gap = (end - start) / Math.max(1, list.length - 1);
+  const w = list.map((x, i) => ({ ...x, at: start + i * gap, pal, n: Math.max(1, Math.round(x.n * D.count * allyK("count") * (1 + (lv - 1) * 0.02))) }));
+  // 精英波：从第 3 波起每 D.elite 波一次
+  for (let i = 3; i < w.length; i += D.elite) if (!["mix", "turret", "lavat", "ships"].includes(w[i].form)) w[i].elite = true;
+  // 关中小首领
+  const marks = D.minis >= 2 ? [0.4, 0.76] : [0.52];
+  for (const m of marks) w.push({ at: len * m, form: "mini", type: MINI[lv]?.[0] || "gunship", name: MINI[lv]?.[1] || "小首领", n: 1, pal });
+  w.sort((a, b) => a.at - b.at);
   return w;
 }
 
@@ -628,6 +626,7 @@ let waveIndex = 0;
 
 function beginLevel(lv, { z = 0 } = {}) {
   level = lv;
+  D = DIFFS[mode.diff] || DIFFS.normal;
   distance = 0;
   waveList = wavesOf(lv);
   waveIndex = 0;
@@ -639,6 +638,7 @@ function beginLevel(lv, { z = 0 } = {}) {
   forward = levelSpeed();
   slowT = 0;
   supplyT = lv === 1 ? 12 : 16;
+  D = DIFFS[mode.diff] || DIFFS.normal;
   lastPickupT = time;
   for (const p of pilots) {
     if (!p.enabled) continue;
@@ -647,9 +647,10 @@ function beginLevel(lv, { z = 0 } = {}) {
     p.invuln = 1.6;
     p.mesh.visible = true;
   }
-  const expo = [0.95, 0.9, 0.86, 0.92, 0.95, 0.92][lv];
-  renderer.toneMappingExposure = expo;
-  $("levelTitle").textContent = `第${lv}关 · ${LEVELS[lv - 1].name}`;
+  renderer.toneMappingExposure = LEVELS[lv - 1].expo || 0.92;
+  $("levelTitle").innerHTML = `第${lv}关 · ${LEVELS[lv - 1].name} <small style="color:${D.color}">· ${D.name}</small>`;
+  rampK = 1; miniBoss = null;
+  stats.levelStart = time;
   $("bossWrap").classList.remove("show");
   updateHud();
 }
@@ -657,21 +658,21 @@ function beginLevel(lv, { z = 0 } = {}) {
 /* ---------------- spawn helpers ---------------- */
 /* 14 种敌方单位：模型 / 血量 / 分值 / 火力 / 掉落 / 射击方式 */
 const ENEMY_DEFS = {
-  scout: { make: (p) => enemyScout(p.scout), hp: () => 2 + level, score: 60, fire: 0, drop: 0.08 },
-  fighter: { make: (p) => enemyFighter(p.fighter), hp: () => 8 + level * 2, score: 140, fire: 1.6, drop: 0.16 },
-  interceptor: { make: (p) => enemyInterceptor(p.inter), hp: () => 5 + level, score: 120, fire: 2.0, drop: 0.12 },
-  bomber: { make: (p) => enemyBomber(p.bomber), hp: () => 34 + level * 7, score: 420, fire: 2.0, drop: 0.5, shot: "bomb" },
-  heli: { make: (p) => enemyHeli(p.heli), hp: () => 16 + level * 3, score: 260, fire: 1.25, drop: 0.3, shot: "burst" },
-  gunship: { make: (p) => enemyGunship(p.gun), hp: () => 28 + level * 6, score: 360, fire: 1.1, drop: 0.45, shot: "fan" },
+  scout: { make: (p) => enemyScout(p.scout), hp: () => 2 + lvTier(), score: 60, fire: 0, drop: 0.08 },
+  fighter: { make: (p) => enemyFighter(p.fighter), hp: () => 8 + lvTier() * 2, score: 140, fire: 1.6, drop: 0.16 },
+  interceptor: { make: (p) => enemyInterceptor(p.inter), hp: () => 5 + lvTier(), score: 120, fire: 2.0, drop: 0.12 },
+  bomber: { make: (p) => enemyBomber(p.bomber), hp: () => 34 + lvTier() * 7, score: 420, fire: 2.0, drop: 0.5, shot: "bomb" },
+  heli: { make: (p) => enemyHeli(p.heli), hp: () => 16 + lvTier() * 3, score: 260, fire: 1.25, drop: 0.3, shot: "burst" },
+  gunship: { make: (p) => enemyGunship(p.gun), hp: () => 28 + lvTier() * 6, score: 360, fire: 1.1, drop: 0.45, shot: "fan" },
   drone: { make: () => enemyDrone(), hp: () => 2 + (level > 2 ? 1 : 0), score: 40, fire: () => (level > 2 ? 2.2 : 0), drop: 0.06 },
-  ship: { make: () => enemyShip(), hp: () => 40 + level * 6, score: 480, fire: 1.0, drop: 0.55, shot: "fan", ground: true },
-  lavaturret: { make: () => enemyLavaTurret(), hp: () => 18 + level * 3, score: 240, fire: 1.3, drop: 0.2, ground: true },
-  wyrm: { make: () => enemyWyrm(), hp: () => 10 + level * 2, score: 200, fire: 1.8, drop: 0.15, shot: "twin" },
-  starbat: { make: (p) => enemyStarBat(p.bat), hp: () => 9 + level * 2, score: 170, fire: 1.4, drop: 0.14 },
-  saucer: { make: () => enemySaucer(), hp: () => 10 + level * 2, score: 180, fire: 1.4, drop: 0.2, shot: "fan" },
-  turret: { make: () => enemyHullTurret(), hp: () => 14 + level * 3, score: 200, fire: 1.2, drop: 0.15, ground: true },
-  voidray: { make: (p) => enemyVoidRay(p.ray), hp: () => 14 + level * 2, score: 230, fire: 1.6, drop: 0.18, shot: "ring" },
-  supply: { make: () => enemySupply(), hp: () => 8 + level * 3, score: 300, fire: 0, drop: 1, supply: true }
+  ship: { make: () => enemyShip(), hp: () => 40 + lvTier() * 6, score: 480, fire: 1.0, drop: 0.55, shot: "fan", ground: true },
+  lavaturret: { make: () => enemyLavaTurret(), hp: () => 18 + lvTier() * 3, score: 240, fire: 1.3, drop: 0.2, ground: true },
+  wyrm: { make: () => enemyWyrm(), hp: () => 10 + lvTier() * 2, score: 200, fire: 1.8, drop: 0.15, shot: "twin" },
+  starbat: { make: (p) => enemyStarBat(p.bat), hp: () => 9 + lvTier() * 2, score: 170, fire: 1.4, drop: 0.14 },
+  saucer: { make: () => enemySaucer(), hp: () => 10 + lvTier() * 2, score: 180, fire: 1.4, drop: 0.2, shot: "fan" },
+  turret: { make: () => enemyHullTurret(), hp: () => 14 + lvTier() * 3, score: 200, fire: 1.2, drop: 0.15, ground: true },
+  voidray: { make: (p) => enemyVoidRay(p.ray), hp: () => 14 + lvTier() * 2, score: 230, fire: 1.6, drop: 0.18, shot: "ring" },
+  supply: { make: () => enemySupply(), hp: () => 8 + lvTier() * 3, score: 300, fire: 0, drop: 1, supply: true }
 };
 const ENEMY_KINDS = 14; // 不含补给运输机
 const ELITE = new Set(["bomber", "heli", "gunship", "ship", "lavaturret", "saucer", "voidray", "turret"]);
@@ -720,8 +721,9 @@ function makeEnemy(type, pal) {
   const d = ENEMY_DEFS[type] || ENEMY_DEFS.scout;
   const mesh = cloneModel(enemyTemplate(type, pal));
   mesh.add(enemyMarker(mesh.userData.radius || 1));
-  const hp = d.hp();
-  const fire = typeof d.fire === "function" ? d.fire() : d.fire;
+  const hp = Math.max(1, Math.round(d.hp() * (type === "supply" ? 1 : D.hp * allyK("hp") * (1 + (level - 1) * 0.12))));
+  const fire0 = typeof d.fire === "function" ? d.fire() : d.fire;
+  const fire = fire0 ? fire0 / fireMul() : 0;
   return {
     mesh, hp, maxHp: hp, score: d.score, radius: mesh.userData.radius || 1, fire, fireCd: rand(0.4, 1.4), drop: d.drop,
     type: ENEMY_DEFS[type] ? type : "scout", shot: d.shot || "aim", ground: !!d.ground, t: 0, dead: false
@@ -729,7 +731,7 @@ function makeEnemy(type, pal) {
 }
 
 function spawnEnemy(type, x, y, z, opt = {}) {
-  if (enemies.length > 36) return null;
+  if (enemies.length > (opt.force ? 60 : 44)) return null;
   const e = makeEnemy(type, opt.pal);
   e.mesh.position.set(x, y, z);
   e.ai = opt.ai || "straight";
@@ -747,7 +749,7 @@ function spawnEnemy(type, x, y, z, opt = {}) {
 }
 /* 地面/海面单位：碰撞点留在战斗平面上，模型沿相机视线推到地面高度并等比放大，
    因此从俯视镜头看它就“贴在地面上”，而判定仍与屏幕位置一致。 */
-const GROUND_Y = [0, -12, -16, -18, -40, -36];
+const groundY = () => LEVELS[level - 1]?.groundY ?? -14;
 function groundify(e) {
   const model = e.mesh;
   const wrapG = new THREE.Group();
@@ -762,7 +764,7 @@ function groundify(e) {
   e.mesh = wrapG;
 }
 function groundScale() {
-  const camY = PY + FIELD.H, gy = GROUND_Y[level] ?? -14;
+  const camY = PY + FIELD.H, gy = groundY();
   return (camY - gy) / (camY - PY);
 }
 function placeGroundModel(e, s) {
@@ -773,8 +775,53 @@ function placeGroundModel(e, s) {
 }
 let curWave = null;
 function launchWave(w) {
-  curWave = { members: 0, killed: 0 };
+  if (w.form === "mini") { spawnMini(w); return; }
+  curWave = { members: 0, killed: 0, elite: !!w.elite };
+  const n0 = enemies.length;
   try { launchWaveInner(w); } finally { curWave = null; }
+  if (w.elite) {
+    for (let i = n0; i < enemies.length; i++) makeElite(enemies[i]);
+    if (state === "play") showToast("精英编队来袭 · 全歼必掉道具", 0xff7a3a, "精");
+  }
+}
+/* 精英：血量 ×1.8、射速 ×1.35、机体放大并带金红色光环 */
+const eliteRingMat = new THREE.MeshBasicMaterial({ color: 0xffa030, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+const eliteRingGeo = new THREE.RingGeometry(0.92, 1.05, 32);
+function makeElite(e) {
+  if (!e || e.elite || e.type === "supply") return;
+  e.elite = true;
+  e.hp = e.maxHp = Math.round(e.maxHp * 1.8);
+  if (e.fire) e.fire *= 0.74; else if (!e.ground) e.fire = 2.4 / fireMul();
+  e.score = Math.round(e.score * 1.8);
+  e.drop = Math.max(e.drop, 0.35);
+  const s = 1.15;
+  (e.model || e.mesh).scale.multiplyScalar(s);
+  if (e.modelScale) e.modelScale *= s;
+  e.radius *= s;
+  const ring = new THREE.Mesh(eliteRingGeo, eliteRingMat);
+  ring.rotation.x = -Math.PI / 2;
+  ring.scale.setScalar(e.radius * 1.25 + 0.6);
+  ring.name = "eliteRing";
+  e.mesh.add(ring);
+}
+/* 关中小首领：放大的重型机，盘旋于屏幕上部 ~20 秒，组合弹幕均有预警线 */
+function spawnMini(w) {
+  if (state !== "play" && state !== "intro") return;
+  const e = spawnEnemy(w.type, rand(-0.3, 0.3) * XBOUND, PY, FIELD.top - 8, { pal: w.pal, ai: "hover", hold: 22 + D.minis * 2, vz: 9, holdZ: FIELD.top + 15, force: true });
+  if (!e) return;
+  const s = 1.9;
+  (e.model || e.mesh).scale.multiplyScalar(s);
+  if (e.modelScale) e.modelScale *= s;
+  e.radius *= s;
+  e.mini = true; e.name = w.name; e.bornT = time;
+  e.hp = e.maxHp = Math.round((700 + (level - 1) * 350) * D.hp * allyK("boss"));
+  e.fire = 1.5 * D.bossCd; e.fireCd = 1.6; e.shot = "mini"; e.score = 1500 + level * 300; e.drop = 1;
+  miniBoss = e;
+  stats.minis = (stats.minis || 0) + 1;
+  SFX.warn();
+  showToast("小首领出现 · " + w.name, 0xff5d5d, "危");
+  $("bossName").textContent = w.name;
+  $("bossWrap").classList.add("show", "mini");
 }
 function launchWaveInner(w) {
   // v6：全部从屏幕顶端外侧进场，向下/横向移动；悬停型停在屏幕上部
@@ -818,7 +865,7 @@ function launchWaveInner(w) {
     for (let i = 0; i < n; i++) {
       const side = i % 2 ? 1 : -1;
       // Lv5：炮台位于堑壕底部，横向范围限制在堑壕内（投影到战斗平面）
-      const tx = level === 5 ? Math.min(XBOUND * 0.85, 26 / groundScale()) : XBOUND * 0.85;
+      const tx = LEVELS[level - 1].theme === "mothership" ? Math.min(XBOUND * 0.85, 26 / groundScale()) : XBOUND * 0.85;
       spawnEnemy("turret", side * rand(0.35, 1) * tx, PY, z - i * 12, { pal });
     }
   } else if (form === "mix") {
@@ -870,7 +917,7 @@ for (const [team, n] of [["player", 640], ["enemy", 520]]) for (let i = 0; i < n
 }
 function spawnBullet(x, y, z, vx, vy, vz, dmg, color, team, radius = 0.3, extra = null) {
   const arr = team === "player" ? bullets : ebullets;
-  if (arr.length > (team === "player" ? 260 : 200)) {
+  if (arr.length > (team === "player" ? 260 : 320)) {
     const old = arr.shift();
     if (!old.pooled) scene.remove(old.mesh);
   }
@@ -1063,12 +1110,13 @@ function useUlt(p) {
 /* ---------------- pickups ---------------- */
 const WEAPON_PICKUPS = new Set(["power", "spread", "laser", "missile", "chain", "plasma", "blades", "freeze", "flame", "rapid", "blackhole", "mirror", "wingman", "shield"]);
 const PITY_SECS = 9;
+const SURVIVE_PICKUPS = new Set(["life", "shield", "revive", "star", "reflect"]);
 let lastPickupT = 0, supplyT = 18;
 function weightedPickup(weaponBias = false) {
   const downed = humans().some((h) => h.state === "down");
   let total = 0;
   const w = {};
-  for (const t of PICKUP_TYPES) { w[t] = PICKUP_WEIGHT[t] * (t === "revive" && downed ? 6 : 1) * (weaponBias && WEAPON_PICKUPS.has(t) ? 2.5 : 1); total += w[t]; }
+  for (const t of PICKUP_TYPES) { w[t] = PICKUP_WEIGHT[t] * (t === "revive" && downed ? 6 : 1) * (weaponBias && WEAPON_PICKUPS.has(t) ? 2.5 : 1) * (SURVIVE_PICKUPS.has(t) || t === "bomb" ? D.life : 1); total += w[t]; }
   let r = Math.random() * total;
   for (const t of PICKUP_TYPES) { r -= w[t]; if (r <= 0) return t; }
   return "power";
@@ -1159,6 +1207,26 @@ function reviveHuman(h, by) {
 }
 
 /* ---------------- boss ---------------- */
+/* v7：新关卡复用 5 种首领骨架，但换涂装（与原色相乘）和发光线条颜色，形成各自独特的外观 */
+function tintBoss(root, tint, line) {
+  const tc = new THREE.Color(tint), lc = line != null ? new THREE.Color(line) : null;
+  const done = new Map();
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    const swap = (m) => {
+      if (!m || !m.color) return m;
+      if (done.has(m)) return done.get(m);
+      const c = m.clone();
+      const emissive = c.emissive && c.emissiveIntensity > 0.3 && c.emissive.getHex() !== 0;
+      if (emissive && lc) { c.emissive.copy(lc); c.color.lerp(lc, 0.6); }
+      else if (c.blending === THREE.AdditiveBlending && lc) c.color.copy(lc);
+      else c.color.multiply(tc).multiplyScalar(1.25);
+      done.set(m, c);
+      return c;
+    };
+    o.material = Array.isArray(o.material) ? o.material.map(swap) : swap(o.material);
+  });
+}
 function spawnBoss() {
   // 保底：长时间没有道具时，直接空投一个
   if (time - lastPickupT > 14 && activePilots().length) {
@@ -1167,9 +1235,14 @@ function spawnBoss() {
   }
   if (boss) return;
   const makers = [null, createBossSkyCarrier, createBossLeviathan, createBossVolcano, createBossDreadnought, createBossCore];
-  const mesh = compactModel(enrichBoss(level, makers[level]()));
+  const info = LEVELS[level - 1];
+  const base = info.base || 1;
+  const raw = enrichBoss(base, makers[base]());
+  if (info.tint) tintBoss(raw, info.tint, info.line);
+  if (info.scale) raw.scale.multiplyScalar(info.scale);
+  const mesh = compactModel(raw);
   applyEnv(mesh, 0.45);
-  const hp = [0, 240, 320, 400, 520, 720][level];
+  const hp = Math.round((2200 + (level - 1) * 800) * D.bossHp * allyK("boss"));   // v7：首领战约 30~60 秒
   mesh.position.set(0, PY, FIELD.top - 30);
   scene.add(mesh);
   boss = {
@@ -1178,7 +1251,9 @@ function spawnBoss() {
     phase: 1, fireCd: 1, invuln: 1.2, name: LEVELS[level - 1].bossName,
     vel: new THREE.Vector3()
   };
+  stats.bossT0 = time;
   $("bossName").textContent = boss.name;
+  $("bossWrap").classList.remove("mini");
   $("bossWrap").classList.add("show");
   $("bossHp").style.transform = "scaleX(1)";
   SFX.boss();
@@ -1212,29 +1287,43 @@ function updateBoss(dt) {
   const cd0 = boss.fireCd;
   boss.fireCd -= dt;
   if (cd0 > 0.5 && boss.fireCd <= 0.5 && boss.invuln <= 0) telegraph(boss.mesh.position, aimTarget(boss.mesh.position), 0.5, 0.22);
+  // v7：屏幕弹量上限（按难度），满屏时首领暂缓出招，保证始终有路可躲
+  const bulletCap = (D.cap || 90) * (1 + (allyN() - 1) * 0.15);
+  if (boss.fireCd <= 0 && ebullets.length > bulletCap) boss.fireCd = 0.3;
   if (boss.fireCd <= 0 && boss.invuln <= 0) {
     const phase = boss.phase;
-    if (level === 1) {
-      if (phase === 1) { fanShot(p, 7, 0.18, 48); boss.fireCd = 1.15; }
-      else if (phase === 2) { fanShot(p, 11, 0.16, 55); aimedShot(p, 60, 3); boss.fireCd = 0.9; }
-      else { circleShot(p, 16, 42); aimedShot(p, 70, 5); boss.fireCd = 0.7; }
-    } else if (level === 2) {
-      if (phase === 1) { aimedShot(p, 50, 5); boss.fireCd = 1.0; }
-      else if (phase === 2) { fanShot(p, 9, 0.2, 50); spiralShot(p, boss.t, 50); boss.fireCd = 0.75; }
-      else { circleShot(p, 20, 46); aimedShot(p, 64, 6); boss.fireCd = 0.65; }
-    } else if (level === 3) {
-      if (phase === 1) { fanShot(p, 8, 0.15, 56); boss.fireCd = 1.05; }
-      else if (phase === 2) { diveBombs(p, 5); fanShot(p, 6, 0.2, 50); boss.fireCd = 0.85; }
-      else { circleShot(p, 18, 50); diveBombs(p, 7); boss.fireCd = 0.62; }
-    } else if (level === 4) {
-      if (phase === 1) { circleShot(p, 12, 44); boss.fireCd = 1.1; }
-      else if (phase === 2) { spiralShot(p, boss.t, 55); aimedShot(p, 70, 4); boss.fireCd = 0.7; }
-      else { circleShot(p, 24, 50); fanShot(p, 9, 0.14, 60); boss.fireCd = 0.58; }
+    const base = LEVELS[level - 1].base || 1;
+    const X = D.extra;
+    if (base === 1) {
+      if (phase === 1) { fanShot(p, 7 + X, 0.18, 48); boss.fireCd = 1.15; }
+      else if (phase === 2) { fanShot(p, 11 + X, 0.16, 55); aimedShot(p, 60, 3 + X); boss.fireCd = 0.9; }
+      else { circleShot(p, 16 + 2 * X, 42); aimedShot(p, 70, 5 + X); boss.fireCd = 0.7; }
+    } else if (base === 2) {
+      if (phase === 1) { aimedShot(p, 50, 5 + X); boss.fireCd = 1.0; }
+      else if (phase === 2) { fanShot(p, 9 + X, 0.2, 50); spiralShot(p, boss.t, 50); boss.fireCd = 0.75; }
+      else { circleShot(p, 20 + 2 * X, 46); aimedShot(p, 64, 6 + X); boss.fireCd = 0.65; }
+    } else if (base === 3) {
+      if (phase === 1) { fanShot(p, 8 + X, 0.15, 56); boss.fireCd = 1.05; }
+      else if (phase === 2) { diveBombs(p, 5 + X); fanShot(p, 6 + X, 0.2, 50); boss.fireCd = 0.85; }
+      else { circleShot(p, 18 + 2 * X, 50); diveBombs(p, 7 + X); boss.fireCd = 0.62; }
+    } else if (base === 4) {
+      if (phase === 1) { circleShot(p, 12 + 2 * X, 44); boss.fireCd = 1.1; }
+      else if (phase === 2) { spiralShot(p, boss.t, 55); aimedShot(p, 70, 4 + X); boss.fireCd = 0.7; }
+      else { circleShot(p, 24 + 2 * X, 50); fanShot(p, 9 + X, 0.14, 60); boss.fireCd = 0.58; }
     } else {
-      if (phase === 1) { fanShot(p, 9, 0.16, 58); aimedShot(p, 62, 3); boss.fireCd = 0.95; }
-      else if (phase === 2) { circleShot(p, 18, 50); spiralShot(p, boss.t, 58); boss.fireCd = 0.7; }
-      else { circleShot(p, 24, 56); fanShot(p, 13, 0.14, 66); aimedShot(p, 80, 7); boss.fireCd = 0.52; }
+      if (phase === 1) { fanShot(p, 9 + X, 0.16, 58); aimedShot(p, 62, 3 + X); boss.fireCd = 1.0; }
+      else if (phase === 2) { circleShot(p, 16 + 2 * X, 50); spiralShot(p, boss.t, 58); boss.fireCd = 0.82; }
+      else { if (boss.special % 2) circleShot(p, 20 + 2 * X, 54); else fanShot(p, 11 + X, 0.15, 64); aimedShot(p, 76, 4 + X); boss.fireCd = 0.6; }   // v7：最终阶段环形/扇形交替，避免叠满屏
     }
+    // v7：各关特色招式（均有预警，并保证左右留有安全通道）
+    boss.special = (boss.special || 0) + 1;
+    const every = phase === 3 ? 3 : 4;
+    if (phase >= 2 && boss.special % every === 0) {
+      const th = LEVELS[level - 1].theme;
+      if (th === "city" || th === "strato" || th === "rift") laneStrikes(phase + (X > 0 ? 1 : 0));
+      else if (th === "desert" || th === "ice" || th === "jungle" || level >= 9) wallShot(p, phase === 3 ? 2 : 1);
+    }
+    boss.fireCd *= D.bossCd / (1 + (level - 1) * 0.025 * (D.extra > 0 ? 0.5 : 1));
   }
   $("bossHp").style.transform = `scaleX(${clamp(ratio, 0, 1)})`;
 }
@@ -1245,7 +1334,43 @@ function bulletToward(from, dir, speed, color = 0xff8844) {
   dir.y = 0;
   if (dir.lengthSq() < 1e-6) dir.set(0, 0, 1);
   dir.normalize();
-  spawnBullet(from.x, PY, from.z, dir.x * speed * EB_K, 0, dir.z * speed * EB_K, 1, color, "enemy", 0.32);
+  const k = speed * EB_K * bulletMul();
+  spawnBullet(from.x, PY, from.z, dir.x * k, 0, dir.z * k, 1, color, "enemy", 0.32);
+}
+/* 弹墙：整排慢速子弹横扫下来，留 1~2 个宽缺口（缺口宽度 ≥ 3 个机身） */
+function wallShot(from, gaps = 1) {
+  const W = XBOUND + 2, step = 2.1, n = Math.floor((W * 2) / step) + 1;
+  const holes = [];
+  for (let g = 0; g < gaps; g++) holes.push(rand(-W + 4, W - 4));
+  const z0 = Math.min(from.z + 4, FIELD.top + 12);
+  // 预警：在弹墙出现的位置画出整排警示线，缺口处断开
+  const cuts = holes.map((h) => [h - 3.6, h + 3.6]).sort((a, b) => a[0] - b[0]);
+  let x0 = -W;
+  for (const [a, b] of cuts) { if (a > x0) teleSeg(x0, a, z0, 0.6); x0 = Math.max(x0, b); }
+  if (x0 < W) teleSeg(x0, W, z0, 0.6);
+  after(0.6, () => {
+    if (state !== "play" || !boss) return;
+    for (let i = 0; i < n; i++) {
+      const x = -W + i * step;
+      if (holes.some((h) => Math.abs(x - h) < 3.6)) continue;
+      spawnBullet(x, PY, z0, 0, 0, 11 * bulletMul(), 1, 0xff4aa0, "enemy", 0.34);
+    }
+  });
+}
+/* 落雷：先在若干竖直通道上出现预警线，0.8 秒后整列高速子弹砸下（通道之间留出躲避空间） */
+function laneStrikes(n) {
+  const W = XBOUND - 1;
+  const lanes = [];
+  const tx = aimTarget(boss.mesh.position).x;
+  lanes.push(clamp(tx + rand(-1, 1), -W, W));
+  let guard = 0;
+  while (lanes.length < Math.min(n, 4) && guard++ < 40) { const x = rand(-W, W); if (lanes.every((l) => Math.abs(l - x) > 7)) lanes.push(x); }
+  for (const x of lanes) telegraph(new THREE.Vector3(x, PY, FIELD.top + 2), new THREE.Vector3(x, PY, FIELD.bottom), 0.8, 0);
+  after(0.8, () => {
+    if (state !== "play" || !boss) return;
+    for (const x of lanes) for (let k = 0; k < 6; k++) spawnBullet(x, PY, FIELD.top + 2 - k * 2.2, 0, 0, 30 * bulletMul(), 1, 0x9ad8ff, "enemy", 0.36);
+    SFX.zap();
+  });
 }
 
 function fanShot(from, n, step, speed) {
@@ -1268,7 +1393,7 @@ function aimedShot(from, speed, n = 1) {
 
 // 环形弹：最多 16 发，并且总会留出一个缺口
 function circleShot(from, n, speed) {
-  n = Math.min(n, 16);
+  n = Math.min(n, 16 + Math.max(0, D.extra) * 2);
   const gap = Math.floor(Math.random() * n);
   for (let i = 0; i < n; i++) {
     if ((i - gap + n) % n < 2) continue;
@@ -1383,6 +1508,7 @@ function drawHpBars() {
 }
 function damageEnemy(e, dmg, owner = null) {
   if (e.dead || (e.invuln && e.invuln > 0)) return;
+  if (owner && !owner.human) dmg *= (e.type === "boss" || e.mini) ? 0.55 : 0.75;   // v7：AI 队友打辅助，不替玩家通关
   e.hp -= dmg;
   hitFeedback(e, dmg, owner);
   if (owner) owner.ult = Math.min(100, owner.ult + dmg * (e.type === "boss" ? 0.05 : 0.12));
@@ -1400,7 +1526,7 @@ function killEnemy(e, owner) {
   if (e.dead) return;
   e.dead = true;
   const pos = e.mesh.position.clone();
-  const big = e.type === "boss" || e.type === "gunship" || e.type === "bomber" || e.type === "ship";
+  const big = e.type === "boss" || e.mini || e.type === "gunship" || e.type === "bomber" || e.type === "ship";
   fx.explode(pos, { color: e.type === "boss" ? 0xffeeaa : 0xff8844, count: big ? 70 : 22, speed: big ? 30 : 16, life: big ? 0.9 : 0.45, size: big ? 0.5 : 0.22, big, cam: camera });
   if (e.type === "boss") {
     for (let i = 0; i < 6; i++) setTimeout(() => fx.explode(pos.clone().add(new THREE.Vector3(rand(-9, 9), rand(-3, 4), rand(-6, 6))), { color: pick([0xffeeaa, 0xff8844, 0xffcc66]), count: 50, speed: 26, big: true, cam: camera }), 120 * i);
@@ -1412,9 +1538,18 @@ function killEnemy(e, owner) {
   who.ult = Math.min(100, who.ult + (e.type === "boss" ? 40 : big ? 6 : 2));
   // 掉落规则：普通 ≥15%，精英/补给机必掉，整队全歼必掉，保底计时器
   let chance = Math.max(0.15, e.drop || 0.15);
-  let guaranteed = e.type === "boss" || ELITE.has(e.type) || e.type === "supply" || time - lastPickupT > PITY_SECS;
+  let guaranteed = e.type === "boss" || e.elite || e.type === "supply" || time - lastPickupT > PITY_SECS / D.drop || (ELITE.has(e.type) && Math.random() < D.drop * 0.8);
+  chance *= D.drop;
   if (e.wave) { e.wave.killed++; if (e.wave.members >= 3 && e.wave.killed === e.wave.members) { guaranteed = true; showToast("整队全歼 · 掉落奖励道具", 0xffd23a, "奖"); } }
   dropLoot(pos, guaranteed ? 1 : chance, e.type === "boss");
+  if (e.mini) {
+    for (let i = 0; i < 3; i++) spawnPickup(weightedPickup(i === 0), pos.clone().add(new THREE.Vector3(rand(-4, 4), 0, rand(-2, 2))));
+    fx.explode(pos, { color: 0xffcc66, count: 60, speed: 26, big: true, cam: camera });
+    if (miniBoss === e) { miniBoss = null; if (!boss) $("bossWrap").classList.remove("show", "mini"); }
+    showToast("小首领已击破！", 0xffd23a, "奖");
+    stats.minisKilled = (stats.minisKilled || 0) + 1;
+    (stats.miniDur = stats.miniDur || []).push(+(time - (e.bornT || time)).toFixed(1));
+  }
   if (e.type === "supply") {
     spawnPickup(weightedPickup(true), pos.clone().add(new THREE.Vector3(2.2, 0.6, 0)));
     fx.explode(pos, { color: 0xffc23a, count: 30, speed: 12, size: 0.25, debris: false });
@@ -1422,14 +1557,16 @@ function killEnemy(e, owner) {
   if (e.type === "boss") {
     for (let i = 0; i < 8; i++) spawnPickup(weightedPickup(), pos.clone().add(new THREE.Vector3(rand(-6, 6), rand(-2, 3), rand(-3, 3))));
     $("bossWrap").classList.remove("show");
+    stats.bossKills = (stats.bossKills || 0) + 1;
+    stats.bossDur = +(time - (stats.bossT0 || time)).toFixed(1);
     SFX.win();
-    setTimeout(() => { if (state === "play") onBossCleared(); }, 1600);
+    after(1.6, () => { if (state === "play") onBossCleared(); });
   }
   scene.remove(e.mesh);
 }
 
 function addScore(p, n) {
-  const mult = p && (p.timers.double || 0) > 0 ? 2 : 1;
+  const mult = (p && (p.timers.double || 0) > 0 ? 2 : 1) * D.score;
   const v = Math.round(n * mult);
   team.score += v;
   if (p) p.score += v;
@@ -1451,18 +1588,29 @@ function hurtPilot(p) {
   }
   if (p.human) {
     p.lives--;
-    p.invuln = 2.1;
+    p.invuln = 2.6;
+    stats.hits = (stats.hits || 0) + 1;
     SFX.hurt();
     flashHit(0.45, "255,70,60");
     fx.explode(p.mesh.position, { color: 0x66ddff, count: 30, speed: 16, size: 0.2 });
     fx.addShake(0.45);
-    p.power = Math.max(1, p.power - 1);
+    // v7：被击落 = 损失一条命 + 火力与副武器各降一级、限时道具清空，在原位重生（2.6 秒无敌）
+    const lost = [];
+    if (p.power > 1) { p.power--; lost.push("火力"); }
+    if (p.spread > 0) { p.spread--; lost.push("散射"); }
+    if (p.laser > 0) { p.laser--; lost.push("激光"); }
+    if (p.missile > 0) { p.missile--; lost.push("导弹"); }
+    if (p.wingCount > 0) { p.wingCount--; lost.push("僚机"); }
+    let timed = 0;
+    for (const k of Object.keys(p.timers)) if (p.timers[k] > 0) { p.timers[k] = 0; timed++; }
+    if (timed) lost.push("限时道具");
+    if (p.lives > 0) showToast(`${p.def.short} 被击落 · 剩余 ${p.lives} 命` + (lost.length ? ` · 损失：${lost.join("、")}` : ""), 0xff6a6a, "命");
     if (p.lives <= 0) {
       fx.explode(p.mesh.position, { color: 0xffaa66, count: 80, speed: 28, big: true, cam: camera });
       p.state = "down";
       p.mesh.visible = false;
       hideExtras(p);
-      if (aliveHumans().length === 0) setTimeout(() => endGame(false), 1100);
+      if (aliveHumans().length === 0) after(1.1, () => { if (state === "play" && aliveHumans().length === 0) endGame(false); });
       else showToast(`${p.def.name} 被击落 · 拾取「复活之心」或进入下一关即可复活`, 0xff5d8a, "生");
     }
   } else {
@@ -1518,10 +1666,37 @@ function applySettings() {
   document.querySelectorAll("#dmgSeg button").forEach((b) => b.classList.toggle("on", b.dataset.v === settings.dmg));
   document.querySelectorAll("#fpsSeg button").forEach((b) => b.classList.toggle("on", b.dataset.v === settings.fps));
   $("fpsBox").classList.toggle("hidden", settings.fps !== "on");
+  Music.setVolume(settings.music);
+  Music.setMuted(settings.mute);
+  SFX.setVolume(settings.mute ? 0 : settings.sfx);
+  for (const id of ["musicVol", "musicVol2"]) if ($(id)) $(id).value = Math.round(settings.music * 100);
+  if ($("sfxVol")) { $("sfxVol").value = Math.round(settings.sfx * 100); $("sfxVolV").textContent = Math.round(settings.sfx * 100) + "%"; }
+  for (const id of ["btnMute", "btnMute2"]) if ($(id)) { $(id).classList.toggle("on", settings.mute); $(id).textContent = settings.mute ? "已静音" : "静音"; }
 }
+/* ---------- v7 配乐：首次用户操作后启动（浏览器自动播放策略），按游戏状态自动切换曲目 ---------- */
+SFX.onInit = (ctx) => { Music.attach(ctx, ctx.destination); applySettings(); syncMusic(); };
+function musicWanted() {
+  if (hangar.open) return "hangar";
+  if (state === "menu") return "menu";
+  if (state === "shop") return "hangar";
+  if (state === "gameover") return lastWin ? "victory" : "gameover";
+  if (boss && !boss.dead) return "boss";
+  return "l" + clamp(level, 1, 11);
+}
+let lastWin = false;
+function syncMusic() {
+  if (!Music.ctx) return;
+  Music.play(musicWanted());
+  Music.setDuck(state === "pause");
+}
+const firstGesture = () => { SFX.ensure(); syncMusic(); };
+for (const ev of ["pointerdown", "keydown", "touchstart"]) window.addEventListener(ev, firstGesture, { passive: true });
 
 function onBossCleared() {
-  if (level >= 5) { endGame(true); return; }
+  const un = loadUnlock();
+  if (level + 1 > un && level < LEVELS.length) saveUnlock(level + 1);
+  const cl = loadClears(); cl[level] = Math.max(cl[level] || 0, DIFF_IDS.indexOf(mode.diff) + 1); saveClears(cl);
+  if (level >= LEVELS.length) { endGame(true); return; }
   openShop();
 }
 
@@ -1582,30 +1757,59 @@ function showIntroThenPlay() {
   introT = 2.2;
 }
 
-function startGame() {
+function startGame(startLv = 1) {
+  if (typeof startLv !== "number") startLv = 1;
   SFX.ensure();
   SFX.ui();
-  for (const id of ["menu", "gameover", "pause", "shop"]) $(id).classList.add("hidden");
+  for (const id of ["menu", "gameover", "pause", "shop", "levelSel"]) $(id).classList.add("hidden");
+  D = DIFFS[mode.diff] || DIFFS.normal;
   configurePilots();
   resetRun();
+  level = clamp(startLv | 0, 1, LEVELS.length);
+  if (level > 1) {
+    // 从中途关卡开始：发放与进度相当的基础装备
+    team.coins = 120 * (level - 1);
+    for (const p of pilots) {
+      if (!p.enabled) continue;
+      p.power = Math.min(4, 1 + Math.floor(level / 3));
+      p.spread = level > 2 ? 1 : 0; p.laser = level > 6 ? 1 : 0; p.missile = level > 8 ? 1 : 0;
+      p.wingCount = level > 4 && p.human ? 1 : 0;
+    }
+  }
   document.body.classList.toggle("coop", mode.players === 2);
   showIntroThenPlay();
+  syncMusic();
 }
 
 function endGame(win) {
   if (state === "gameover") return;
   state = "gameover";
+  lastWin = !!win;
+  syncMusic();
   if (team.score > best) { best = team.score; saveBest(best); }
   $("goTitle").textContent = win ? "征途完成" : "游戏结束";
+  const end = $("goEnding");
+  if (win) {
+    const txt = {
+      easy: "【简单结局 · 归航】异次元之门在身后缓缓闭合。你带着中队返航，天空重归平静——但裂隙深处仍有低语。挑战更高难度，揭开全部真相。",
+      normal: "【普通结局 · 曙光】混沌之主坠入虚空，十一片天域重见光明。指挥部授予你「苍穹之翼」勋章。据说在困难难度下，裂隙尽头还藏着什么……",
+      hard: "【困难结局 · 星火】你在崩塌的裂隙中找到了失踪舰队的信标。重返家园的航线被点亮，人类第一次看清了入侵者的来处。地狱难度等你来证明。",
+      hell: "【地狱结局 · 苍穹征途 · 真结局】在一次次绝境中幸存，你亲手封印了次元之门。群星为你让路——你就是传说中的「苍穹之王」。感谢游玩！"
+    }[mode.diff] || "";
+    end.textContent = txt;
+    end.classList.remove("hidden");
+  } else end.classList.add("hidden");
   $("goScore").textContent = team.score.toLocaleString();
   const parts = humans().concat(pilots.filter((p) => p.enabled && !p.human)).map((p) => `${p.def.short} ${p.score.toLocaleString()} 分 / ${p.kills} 击坠`);
-  $("goBest").innerHTML = (win ? "你已穿越五域 · " : "") + "最高分 " + best.toLocaleString() + (parts.length > 1 ? `<br><small>${parts.join(" · ")}</small>` : "");
+  $("goBest").innerHTML = `${D.name}难度 · 到达第 ${level} 关 · ` + (win ? `你已穿越全部 ${LEVELS.length} 个天域 · ` : "") + "最高分 " + best.toLocaleString() + (parts.length > 1 ? `<br><small>${parts.join(" · ")}</small>` : "");
   $("gameover").classList.remove("hidden");
   $("bossWrap").classList.remove("show");
 }
 
 function backToMenu() {
-  for (const id of ["pause", "gameover", "shop", "levelIntro"]) $(id).classList.add("hidden");
+  for (const id of ["pause", "gameover", "shop", "levelIntro", "levelSel"]) $(id).classList.add("hidden");
+  $("bossWrap").classList.remove("show", "mini");
+  miniBoss = null;
   $("hud").classList.remove("show");
   $("menu").classList.remove("hidden");
   clearEntities();
@@ -1706,6 +1910,10 @@ function updatePanel(p, side) {
 }
 
 function updateHud() {
+  const prog = boss ? 1 : clamp(distance / Math.max(1, levelLen()), 0, 1);
+  $("lvProgFill").style.width = (prog * 100).toFixed(1) + "%";
+  $("lvProgShip").style.left = (prog * 100).toFixed(1) + "%";
+  $("lvProgTxt").textContent = boss ? `第 ${level}/${LEVELS.length} 关 · 首领战` : `第 ${level}/${LEVELS.length} 关 · ${Math.floor(prog * 100)}%` + (miniBoss ? " · 小首领" : "");
   $("scoreVal").textContent = Math.floor(team.score).toLocaleString();
   $("bestVal").textContent = best.toLocaleString();
   $("coinVal").textContent = "金币 " + team.coins;
@@ -1737,7 +1945,8 @@ window.addEventListener("keydown", (e) => {
   if (e.repeat) return;
   if (hangar.open) { if (c === "Enter" || c === "NumpadEnter" || c === "Escape") closeHangar(); return; }
   if (c === "KeyP" || c === "Escape") togglePause();
-  if (state === "menu" && (c === "Enter" || c === "NumpadEnter")) { startGame(); return; }
+  if (state === "menu" && $("levelSel").classList.contains("hidden") && (c === "Enter" || c === "NumpadEnter")) { startGame(1); return; }
+  if (c === "KeyM") { settings.mute = !settings.mute; saveSettings(); applySettings(); }
   if (P1_BOMB.includes(c)) useBomb(P.p1);
   if (P1_ULT.includes(c)) useUlt(P.p1);
   if (mode.players === 2) {
@@ -1818,9 +2027,11 @@ function humanInput(p) {
   }
   const [gx, , gf] = padAxes(p.id);
   ax = clamp(ax + gx, -1, 1);
+  if (botFn && p.id === "p1") { const b = botFn(p); if (typeof b === "number") ax = clamp(b, -1, 1); }
   return [ax, 0, fire || gf];
 }
 
+let botFn = null;   // 测试用：自动驾驶机器人（返回 -1~1 的横向输入）
 const _pv2 = new THREE.Vector2();
 function steerHuman(p, dt) {
   const [ax, , fire] = humanInput(p);
@@ -2125,7 +2336,7 @@ function updateWeapons(p, dt, wdt) {
   if (p.missile > 0) {
     p.missileCd -= dt;
     if (p.missileCd <= 0) {
-      for (let i = 0; i < p.missile; i++) setTimeout(() => { if (state === "play") launchMissile(p); }, i * 120);
+      for (let i = 0; i < p.missile; i++) after(i * 0.12, () => { if (state === "play") launchMissile(p); });
       p.missileCd = p.human ? 1.25 : 1.6;
     }
   }
@@ -2328,7 +2539,10 @@ function updateBullets(dt) {
           spawnBullet(b.mesh.position.x, b.mesh.position.y, b.mesh.position.z - 1, -b.vel.x * 0.5, -b.vel.y * 0.5, -Math.max(70, Math.abs(b.vel.z) * 3), 3 + p.power * 0.5, 0x5effa0, "player", 0.35, { owner: p });
           fx.spark(b.mesh.position, 0x5effa0);
           SFX.reflect();
-        } else hurtPilot(p);
+        } else if (hurtPilot(p) && p.human && p.invuln > 2) {
+          stats.hitBullet = (stats.hitBullet || 0) + 1;
+          if (botFn) (stats.hitLog = stats.hitLog || []).push({ t: +time.toFixed(1), px: +p.mesh.position.x.toFixed(1), vx: +p.vx.toFixed(1), bx: +b.mesh.position.x.toFixed(1), bz: +b.mesh.position.z.toFixed(1), bvx: +b.vel.x.toFixed(1), bvz: +b.vel.z.toFixed(1), n: ebullets.length, boss: !!(boss && !boss.dead), bossT: boss ? +(time - (stats.bossT0 || time)).toFixed(1) : 0, xb: +XBOUND.toFixed(1) });
+        }
         gone = true;
         break;
       }
@@ -2400,6 +2614,13 @@ function updateHoles(dt) {
 /* ---------- 预警线（大型攻击前短暂提示，琥珀色，渐显不闪烁） ---------- */
 const teles = [];
 const teleMat = new THREE.LineBasicMaterial({ color: 0xffc23a, transparent: true, opacity: 0, depthTest: false });
+function teleSeg(xa, xb, z, dur) {
+  const g = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(xa, PY, z), new THREE.Vector3(xb, PY, z)]);
+  const line = new THREE.Line(g, teleMat.clone());
+  line.renderOrder = 55; line.frustumCulled = false;
+  scene.add(line);
+  teles.push({ line, t: 0, dur, z0: scrollZ });
+}
 function telegraph(from, to, dur = 0.55, spread = 0) {
   const n = spread ? 3 : 1;
   for (let i = 0; i < n; i++) {
@@ -2468,15 +2689,23 @@ function enemyFire(e, tp) {
   const pos = e.mesh.position;
   const muzzle = pos;
   const aim = aimTarget(muzzle);
-  const sp = 38 + level * 3;
+  const sp = 38 + Math.min(level, 10) * 1.6;
   tmp.subVectors(aim, muzzle);
+  if (e.shot === "mini") {
+    e.burst = (e.burst || 0) + 1;
+    const k = e.burst % 3, X = D.extra;
+    if (k === 0) fanShot(muzzle, 7 + X, 0.17, sp * 1.1);
+    else if (k === 1) circleShot(muzzle, 12 + 2 * X, sp * 0.95);
+    else aimedShot(muzzle, sp * 1.2, 3 + X);
+    return;
+  }
   if (e.shot === "bomb") {
     for (let i = 0; i < 3; i++) spawnBullet(pos.x + (i - 1) * 2.6, PY, pos.z + 1, (i - 1) * 1.2, 0, 10, 1, 0xff8a3a, "enemy", 0.38);
     bulletToward(muzzle, tmp, sp * 0.9, 0xffaa55);
   } else if (e.shot === "burst") {
     bulletToward(muzzle, tmp, sp, 0xffb055);
-    setTimeout(() => { if (!e.dead && state === "play") bulletToward(e.mesh.position, tmp2.subVectors(aimTarget(e.mesh.position), e.mesh.position), sp, 0xffb055); }, 140);
-    setTimeout(() => { if (!e.dead && state === "play") bulletToward(e.mesh.position, tmp2.subVectors(aimTarget(e.mesh.position), e.mesh.position), sp, 0xffb055); }, 280);
+    after(0.14, () => { if (!e.dead && state === "play") bulletToward(e.mesh.position, tmp2.subVectors(aimTarget(e.mesh.position), e.mesh.position), sp, 0xffb055); });
+    after(0.28, () => { if (!e.dead && state === "play") bulletToward(e.mesh.position, tmp2.subVectors(aimTarget(e.mesh.position), e.mesh.position), sp, 0xffb055); });
   } else if (e.shot === "twin") {
     for (const dx of [-0.6, 0.6]) bulletToward(tmp3.copy(muzzle).add(tmp2.set(dx, 0, 0)), tmp.subVectors(aim, muzzle), sp * 0.95, 0xff7a3a);
   } else if (e.shot === "ring") {
@@ -2581,9 +2810,10 @@ function updateEnemies(dt) {
         e.tele -= dt;
         if (e.tele <= 0) { enemyFire(e, tp); e.fireCd = e.fire * (0.85 + Math.random() * 0.3); }
       } else if (e.fireCd <= 0 && pos.z > FIELD.top + 3 && pos.z < tp.z - 10 && Math.abs(pos.x) < FIELD.xt) {
-        if (ELITE.has(e.type) && e.shot !== "aim") {
+        if (e.mini || (ELITE.has(e.type) && e.shot !== "aim")) {
           e.tele = 0.5;
-          telegraph(pos, aimTarget(pos), 0.5, e.shot === "fan" ? 0.2 : 0);
+          telegraph(pos, aimTarget(pos), e.mini ? 0.6 : 0.5, e.shot === "fan" || e.mini ? 0.2 : 0);
+          if (e.mini) e.tele = 0.6;
         } else {
           enemyFire(e, tp);
           e.fireCd = e.fire * (0.85 + Math.random() * 0.3);
@@ -2595,7 +2825,7 @@ function updateEnemies(dt) {
       if (pos.distanceTo(p.mesh.position) < e.radius + 1.1) {
         if ((p.timers.star || 0) > 0) { damageEnemy(e, 80, p); continue; }
         damageEnemy(e, 4, p);
-        hurtPilot(p);
+        if (hurtPilot(p) && p.human && p.invuln > 2) stats.hitRam = (stats.hitRam || 0) + 1;
       }
     }
     if (pos.z > FIELD.bottom + 8 || pos.z < FIELD.top - 140 || Math.abs(pos.x) > FIELD.xt + 28) {
@@ -2677,8 +2907,14 @@ function updateLoot(dt) {
 function updateProgress(dt) {
   if (state !== "play") return;
   supplyT -= dt;
+  const prog = clamp(distance / Math.max(1, levelLen()), 0, 1);
+  rampK = 1 + 0.15 * prog + (boss ? 0.1 : 0);
+  if (miniBoss) {
+    if (miniBoss.dead || !enemies.includes(miniBoss)) { miniBoss = null; if (!boss) $("bossWrap").classList.remove("show", "mini"); }
+    else if (!boss) $("bossHp").style.transform = `scaleX(${clamp(miniBoss.hp / miniBoss.maxHp, 0, 1)})`;
+  }
   if (supplyT <= 0) {
-    supplyT = rand(22, 28);
+    supplyT = D.supply * rand(0.85, 1.1);
     const side = Math.random() < 0.5 ? -1 : 1;
     const e = spawnEnemy("supply", side * XBOUND * 0.5, PY, FIELD.top - 6, { ai: "glide", vz: 6.5, amp: 3.2 });
     if (e) stats.supply++;
@@ -2736,7 +2972,7 @@ function updatePost(dt) {
       _sun.copy(camera.position).addScaledVector(dir, 800).project(camera);
       const sx = _sun.x * 0.5 + 0.5, sy = _sun.y * 0.5 + 0.5;
       const edge = Math.min(sx + 0.25, 1.25 - sx, sy + 0.25, 1.25 - sy);
-      vis = clamp(edge * 3, 0, 1) * [0, 1, 0.85, 0.55, 0.75, 0][level];
+      vis = clamp(edge * 3, 0, 1) * (LEVELS[level - 1].sunVis || 0);
       u.uSun.value.set(sx, sy, vis);
       u.uSunColor.value.copy(world.skyMat.uniforms.uSunColor.value);
     }
@@ -2813,6 +3049,7 @@ function tick(dt) {
     updateBullets(state === "play" ? wdt : dt);
     updateTeles(dt);
     if (state === "play") {
+      updateLater(wdt);
       updateEnemies(wdt);
       updateBoss(wdt);
       updateLoot(dt);
@@ -2825,10 +3062,12 @@ function tick(dt) {
   }
   hudT -= dt;
   if (state === "play" && hudT <= 0) { updateHud(); hudT = 0.12; }
+  { const nowMs = performance.now(); if (nowMs - musicT >= 250) { musicT = nowMs; syncMusic(); } }   // 按真实时间同步音乐（低帧率时也及时切换）
   updateCamera(dt);
   updatePost(dt);
 }
 
+let musicT = 0;
 let last = performance.now();
 let frames = 0, fpsT = 0, fps = 60, dtS = 1 / 60;
 const PERF = { n: 0, tick: 0, render: 0, frame: 0, calls: 0, tris: 0, lastNow: 0, max: 0, tickMax: 0 };
@@ -2928,10 +3167,10 @@ function syncModeUi() {
   $("help1").style.display = mode.players === 2 ? "none" : "";
   $("help2").style.display = mode.players === 2 ? "" : "none";
 }
-$("btnStart").addEventListener("click", startGame);
+$("btnStart").addEventListener("click", () => startGame(1));
 $("btnResume").addEventListener("click", () => { SFX.ui(); togglePause(); });
 $("btnToMenu").addEventListener("click", () => { SFX.ui(); backToMenu(); });
-$("btnAgain").addEventListener("click", startGame);
+$("btnAgain").addEventListener("click", () => startGame(1));
 $("btnOverMenu").addEventListener("click", () => { SFX.ui(); backToMenu(); });
 $("btnNextLevel").addEventListener("click", () => { SFX.ui(); proceedNextLevel(); });
 $("btnPause").addEventListener("click", () => togglePause());
@@ -2943,6 +3182,36 @@ $("qualitySeg").addEventListener("click", (e) => {
   SFX.ui();
   applyQuality(b.dataset.q);
 });
+function syncDiffUi() {
+  D = DIFFS[mode.diff] || DIFFS.normal;
+  document.querySelectorAll("#diffSeg button").forEach((b) => b.classList.toggle("on", b.dataset.d === mode.diff));
+  $("diffHint").innerHTML = `<span style="color:${D.color}">${D.name}</span> · ${D.desc}`;
+}
+$("diffSeg").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  SFX.ui(); mode.diff = b.dataset.d; saveMode(); syncDiffUi(); for (const p of pilots) resetPilot(p);
+});
+function renderLevelSel() {
+  const un = loadUnlock(), cl = loadClears();
+  const grid = $("levelGrid");
+  grid.innerHTML = "";
+  LEVELS.forEach((L, i) => {
+    const n = i + 1, locked = n > un;
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = (locked ? "locked" : "") + (cl[n] ? " done" : "");
+    b.innerHTML = `<b>第 ${n} 关 · ${L.name}</b><small>${locked ? "🔒 通关上一关后解锁" : L.subtitle + " · 首领：" + L.bossName}</small>` + (cl[n] ? `<br><small>最高通关难度：${DIFFS[DIFF_IDS[cl[n] - 1]].name}</small>` : "");
+    b.onclick = () => { if (locked) { showToast("尚未解锁", 0xff8866); return; } startGame(n); };
+    grid.appendChild(b);
+  });
+  $("levelSelHint").textContent = `已解锁 ${un}/${LEVELS.length} 关 · 当前难度：${D.name} · 中途开始会发放相应的基础装备`;
+}
+$("btnLevels").addEventListener("click", () => { SFX.ui(); renderLevelSel(); $("levelSel").classList.remove("hidden"); });
+$("btnLevelsBack").addEventListener("click", () => { SFX.ui(); $("levelSel").classList.add("hidden"); });
+for (const id of ["musicVol", "musicVol2"]) $(id).addEventListener("input", (e) => { settings.music = +e.target.value / 100; if (settings.mute && settings.music > 0) settings.mute = false; saveSettings(); applySettings(); });
+$("sfxVol").addEventListener("input", (e) => { settings.sfx = +e.target.value / 100; saveSettings(); applySettings(); });
+$("sfxVol").addEventListener("change", () => SFX.ui());
+for (const id of ["btnMute", "btnMute2"]) $(id).addEventListener("click", () => { settings.mute = !settings.mute; saveSettings(); applySettings(); });
 $("modeSeg").addEventListener("click", (e) => {
   const b = e.target.closest("button"); if (!b) return;
   SFX.ui(); mode.players = +b.dataset.m; saveMode(); syncModeUi(); configurePilots(); placePilots(scrollZ);
@@ -3082,29 +3351,11 @@ function showcase(lv, opt = {}) {
   state = "play";
   for (const p of pilots) { p.invuln = 0; }
   distance = levelLen(lv) * 0.55;
-  const pal = wavesOf(lv)[0]?.pal;
-  const z = scrollZ;
-  if (lv === 1) {
-    launchWave({ form: "v", type: "scout", n: 5, pal });
-    launchWave({ form: "heli", type: "heli", n: 2, pal });
-    spawnEnemy("bomber", 0.35 * XBOUND, PY, FIELD.top - 4, { pal, ai: "hold", hold: 9, vz: 9, holdZ: FIELD.top + 13 });
-    spawnEnemy("interceptor", -0.45 * XBOUND, PY, FIELD.top - 8, { pal, ai: "straight", vz: 10 });
-  } else if (lv === 2) {
-    launchWave({ form: "ships", type: "ship", n: 2, pal });
-    launchWave({ form: "line", type: "fighter", n: 3, pal });
-    launchWave({ form: "heli", type: "heli", n: 1, pal });
-  } else if (lv === 3) {
-    launchWave({ form: "lavat", type: "lavaturret", n: 3, pal });
-    launchWave({ form: "glide", type: "wyrm", n: 5, pal });
-    spawnEnemy("gunship", -0.3 * XBOUND, PY, FIELD.top - 4, { pal, ai: "hold", hold: 9, vz: 9, holdZ: FIELD.top + 15 });
-  } else if (lv === 4) {
-    launchWave({ form: "weave", type: "starbat", n: 6, pal });
-    launchWave({ form: "line", type: "saucer", n: 4, pal });
-  } else {
-    launchWave({ form: "turret", type: "turret", n: 4, pal });
-    launchWave({ form: "glide", type: "voidray", n: 4, pal });
-    spawnBoss();
-  }
+  // v7：通用展示——放出本关前几波（不含小首领），可选直接召唤首领 / 小首领
+  const ws = wavesOf(lv).filter((w) => w.form !== "mini");
+  for (const w of ws.slice(0, opt.waves ?? 3)) launchWave(w);
+  if (opt.mini) { const m = wavesOf(lv).find((w) => w.form === "mini"); if (m) spawnMini(m); }
+  if (opt.boss) spawnBoss();
   if (opt.powers) {
     for (const [id, list] of Object.entries(opt.powers)) for (const t of list) if (P[id]?.enabled) grantPickup(P[id], t);
   }
@@ -3190,6 +3441,7 @@ async function boot() {
   applyQuality(qPref);
   placePilots(0);
   syncModeUi();
+  syncDiffUi();
   $("bestVal").textContent = best.toLocaleString();
   updateHud();
   await ld(0.45, "正在测试性能，自动选择画质…");
@@ -3209,7 +3461,26 @@ boot();
 
 window.__FEIJI = {
   start: startGame,
-  setLevel: (n) => showcase(clamp(n | 0, 1, 5)),
+  setLevel: (n) => showcase(clamp(n | 0, 1, LEVELS.length)),
+  startAt: (n) => startGame(n),
+  setDiff: (d) => { if (DIFFS[d]) { mode.diff = d; saveMode(); syncDiffUi(); for (const p of pilots) resetPilot(p); } },
+  get diff() { return mode.diff; },
+  diffs: DIFFS,
+  levels: LEVELS,
+  get distance() { return distance; },
+  get levelLen() { return levelLen(); },
+  get boss() { return boss; },
+  get miniBoss() { return miniBoss; },
+  get ebullets() { return ebullets; },
+  music: () => Music.status(),
+  musicTracks: Object.keys(TRACKS),
+  renderMusic: (id, sec) => Music.renderOffline(id, sec),
+  setBot: (fn) => { botFn = fn; },
+  unlock: { get: loadUnlock, set: saveUnlock, clears: loadClears },
+  waves: (lv) => wavesOf(lv),
+  skipToBoss: () => { distance = levelLen(); },
+  /** 测试用：不渲染、直接推进游戏逻辑 sec 秒（用于难度机器人测试） */
+  sim: (sec) => { const n = Math.round(sec / STEP); for (let i = 0; i < n; i++) { tick(STEP); if (state !== "play" && state !== "intro") break; } return { state, time, level }; },
   showcase,
   setQuality: applyQuality,
   setMode: (players, ai) => { mode.players = players; mode.ai = ai; saveMode(); syncModeUi(); configurePilots(); },

@@ -5,13 +5,16 @@ export const SFX = {
   master: null,
   enabled: true,
   engine: null,
+  vol: 0.8,
+  setVolume(v) { this.vol = v; if (this.master) this.master.gain.setTargetAtTime(0.22 * v, this.ctx.currentTime, 0.05); },
 
   ensure() {
     if (!this.ctx) {
       this.ctx = new AudioCtx();
       this.master = this.ctx.createGain();
-      this.master.gain.value = 0.22;
+      this.master.gain.value = 0.22 * this.vol;
       this.master.connect(this.ctx.destination);
+      if (this.onInit) this.onInit(this.ctx);
     }
     if (this.ctx.state === "suspended") this.ctx.resume();
     return this.ctx;

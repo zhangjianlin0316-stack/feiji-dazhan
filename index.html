@@ -248,6 +248,26 @@
   @media (pointer: fine) { #btnBomb, #btnUlt { display: none; } }
   .menu-opts { display: grid; grid-template-columns: auto auto; gap: 12px 14px; align-items: center; margin-top: 28px; color: rgba(215,246,255,.75); font-size: 13px; letter-spacing: .2em; }
   .menu-opts > span { text-align: right; }
+  .diff-row { display: flex; align-items: center; gap: 12px; margin-top: 22px; color: var(--gold); font-size: 14px; letter-spacing: .3em; }
+  .diff-row .seg button { font-size: 15px; padding: 8px 20px; }
+  #diffSeg button[data-d="hell"].on { background: rgba(255,70,70,.28); color: #ffb0a0; }
+  .vol { display: flex; align-items: center; gap: 8px; }
+  .vol input[type=range] { width: 130px; accent-color: #f4d27a; }
+  .vol-v { min-width: 34px; color: var(--ice); }
+  .chip.mute.on { background: rgba(255,90,90,.25); color: #ffb0a0; }
+  .level-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .level-grid button { font-family: inherit; text-align: left; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: rgba(8,16,32,.55); color: var(--ice); cursor: pointer; line-height: 1.5; }
+  .level-grid button b { display: block; color: var(--gold); letter-spacing: .12em; }
+  .level-grid button small { color: rgba(215,246,255,.6); }
+  .level-grid button.locked { opacity: .38; cursor: not-allowed; }
+  .level-grid button.done b::after { content: " ✓"; color: #7dffb0; }
+  .lv-prog { position: relative; width: min(300px, 46vw); height: 6px; margin: 6px auto 16px; border-radius: 4px; background: rgba(215,246,255,.15); }
+  .lv-prog i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; border-radius: 4px; background: linear-gradient(90deg, #4fd2ff, #f4d27a); }
+  .lv-prog b { position: absolute; top: -4px; width: 4px; height: 14px; margin-left: -2px; border-radius: 2px; background: #fff; box-shadow: 0 0 6px #fff; left: 0; }
+  .lv-prog em { position: absolute; right: -2px; top: -16px; font: normal 10px/1 inherit; color: #ff8a7a; letter-spacing: .1em; }
+  .lv-prog span { position: absolute; left: 0; top: 9px; font-size: 10px; color: rgba(215,246,255,.6); letter-spacing: .08em; white-space: nowrap; }
+  .ending { max-width: 520px; margin: 0 auto 16px; line-height: 1.8; font-size: 14px; color: #fff3cf; text-align: center; }
+  .ending.hidden { display: none; }
   @media (min-width: 980px) { .menu-opts { grid-template-columns: auto auto auto auto; } }
   @media (max-height: 860px) {
     .screen h1 { font-size: clamp(40px, 7vw, 72px); }
@@ -326,6 +346,7 @@
       </div>
       <div class="center-col">
         <div class="level-title" id="levelTitle">第1关 · 云海上空</div>
+        <div class="lv-prog" id="lvProg"><i id="lvProgFill"></i><b id="lvProgShip"></b><em>首领</em><span id="lvProgTxt"></span></div>
         <div class="boss-wrap" id="bossWrap">
           <div class="boss-name" id="bossName">首领</div>
           <div class="boss-bar"><i id="bossHp"></i></div>
@@ -351,7 +372,18 @@
     <div class="menu-actions">
       <button class="btn-main" id="btnStart" type="button">开始游戏</button>
       <button class="btn-ghost" id="btnHangar" type="button">机库 · 选择战机</button>
+      <button class="btn-ghost" id="btnLevels" type="button">选择关卡</button>
     </div>
+    <div class="diff-row">
+      <span>难度</span>
+      <div class="seg" id="diffSeg">
+        <button type="button" data-d="easy">简单</button>
+        <button type="button" data-d="normal">普通</button>
+        <button type="button" data-d="hard">困难</button>
+        <button type="button" data-d="hell">地狱</button>
+      </div>
+    </div>
+    <div class="hint" id="diffHint"></div>
     <div class="menu-opts">
       <span>模式</span>
       <div class="seg" id="modeSeg">
@@ -392,6 +424,10 @@
         <button type="button" data-v="off">关</button>
         <button type="button" data-v="on">开</button>
       </div>
+      <span>音乐</span>
+      <div class="vol"><input type="range" id="musicVol" min="0" max="100" step="5" aria-label="音乐音量"/><button type="button" class="chip mute" id="btnMute">静音</button></div>
+      <span>音效</span>
+      <div class="vol"><input type="range" id="sfxVol" min="0" max="100" step="5" aria-label="音效音量"/><span class="vol-v" id="sfxVolV"></span></div>
     </div>
     <div class="hint" id="craftHint"></div>
     <div class="hint" id="modeHint"></div>
@@ -400,7 +436,7 @@
       <b>经典竖版 · 只需左右移动</b>：战机固定在屏幕底部，自动向上射击<br/>
       <b>单人</b>：<kbd>A</kbd>/<kbd>D</kbd> 或 <kbd>←</kbd>/<kbd>→</kbd> 左右移动 · 鼠标/手指左右拖动 · 按住 <kbd>空格</kbd>/<kbd>J</kbd> 集中火力<br/>
       <kbd>Q</kbd> / <kbd>B</kbd> 炸弹 · <kbd>E</kbd> 大招 · <kbd>P</kbd> / <kbd>Esc</kbd> 暂停 · 手柄：左摇杆左右 / 十字键左右<br/>
-      23 种道具 · 5 级火力 · 6 架可选战机 · 14 种敌机<br/>击败关底首领后可在补给站强化装备 · 「机库」中可为 P1 / P2 分别选机
+      11 关 · 4 档难度 · 16 首原创配乐（<kbd>M</kbd> 静音）· 23 种道具 · 6 架战机<br/>击败关底首领后可在补给站强化装备 · 「机库」中可为 P1 / P2 分别选机
     </div>
     <div class="help" id="help2" style="display:none">
       <b>经典竖版 · 只需左右移动</b>：两架战机都固定在底部一行，自动向上射击<br/>
@@ -434,10 +470,20 @@
     </div>
   </div>
 
+  <div class="screen hidden" id="levelSel">
+    <div class="panel">
+      <h2>选择关卡</h2>
+      <p class="muted" id="levelSelHint">通关后解锁下一关 · 进度自动保存</p>
+      <div class="level-grid" id="levelGrid"></div>
+      <div style="text-align:center;margin-top:14px"><button class="btn-ghost" id="btnLevelsBack" type="button">返 回</button></div>
+    </div>
+  </div>
+
   <div class="screen hidden" id="pause">
     <div class="panel" style="text-align:center">
       <h2>暂 停</h2>
       <p class="muted">战场已被冻结</p>
+      <div class="vol" style="justify-content:center;margin-bottom:14px"><span class="muted" style="margin:0">音乐</span><input type="range" id="musicVol2" min="0" max="100" step="5" aria-label="音乐音量"/><button type="button" class="chip mute" id="btnMute2">静音</button></div>
       <button class="btn-main" id="btnResume" type="button">继续作战</button>
       <button class="btn-ghost" id="btnToMenu" type="button">返回标题</button>
     </div>
@@ -462,6 +508,7 @@
       <h2 id="goTitle">游戏结束</h2>
       <div class="bigscore" id="goScore">0</div>
       <p class="muted" id="goBest">最高分 0</p>
+      <div class="ending hidden" id="goEnding"></div>
       <button class="btn-main" id="btnAgain" type="button">再来一局</button>
       <button class="btn-ghost" id="btnOverMenu" type="button">返回标题</button>
     </div>

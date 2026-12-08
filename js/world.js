@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { decorateSky, decorateOcean, decorateVolcano, decorateSpace, buildTrench } from "./scenery.js";
 import { BillboardBatch } from "./batch.js";
 import { compactModel } from "./aircraft.js";
+import { THEMES } from "./themes.js";
 
 /* v5：布景合批。把 userData / 动画里引用到的子物体标记为保留，其余静态网格按材质合并。 */
 function markRefs(root, extra = []) {
@@ -442,12 +443,20 @@ void main() {
 }
 `;
 
+/* v7：11 个关卡。theme = 场景构建器，base = 首领/弹幕家族（1~5），ground = 地面单位高度，
+   tdFog = 俯视雾距，sunVis = 镜头光晕强度，expo = 曝光，music = 配乐曲目 */
 export const LEVELS = [
-  { id: 1, name: "云海上空", subtitle: "破晓远征", length: 2600, bossName: "云巅空母「曦光」", fog: 0xffd4b8, fogNear: 220, fogFar: 980 },
-  { id: 2, name: "海洋与岛屿", subtitle: "碧波航线", length: 2800, bossName: "深海铁卫「利维坦」", fog: 0xb3dff0, fogNear: 240, fogFar: 1100 },
-  { id: 3, name: "火山熔岩", subtitle: "焦土炼狱", length: 2800, bossName: "熔核魔神「祝融」", fog: 0x3a100c, fogNear: 120, fogFar: 720 },
-  { id: 4, name: "太空星云", subtitle: "星环远征", length: 3000, bossName: "星云主宰「赫利俄斯」", fog: 0x090614, fogNear: 260, fogFar: 1400 },
-  { id: 5, name: "母舰核心", subtitle: "终焉决战", length: 2400, bossName: "外星母核「阿特拉斯」", fog: 0x0a1422, fogNear: 90, fogFar: 760 }
+  { id: 1, theme: "sky", base: 1, name: "云海上空", subtitle: "破晓远征", length: 2600, bossName: "云巅空母「曦光」", fog: 0xffd4b8, fogNear: 220, fogFar: 980, tdFog: [120, 560], tdGround: null, groundY: -12, sunVis: 1, expo: 0.9 },
+  { id: 2, theme: "ocean", base: 2, name: "海洋与岛屿", subtitle: "碧波航线", length: 2800, bossName: "深海铁卫「利维坦」", fog: 0xb3dff0, fogNear: 240, fogFar: 1100, tdFog: [130, 640], tdGround: -16, groundY: -16, sunVis: 0.85, expo: 0.86 },
+  { id: 3, theme: "city", base: 1, name: "雷暴都市", subtitle: "霓虹夜袭", length: 2800, bossName: "雷霆要塞「霹雳」", fog: 0x141a2c, fogNear: 160, fogFar: 900, tdFog: [110, 520], tdGround: -40, groundY: -40, sunVis: 0, expo: 0.95, tint: 0x5a6a8a, line: 0x66aaff },
+  { id: 4, theme: "desert", base: 3, name: "沙漠峡谷", subtitle: "流沙之路", length: 2800, bossName: "沙暴巨像「流沙」", fog: 0xe8c48a, fogNear: 200, fogFar: 1000, tdFog: [120, 600], tdGround: -30, groundY: -30, sunVis: 0.8, expo: 0.86, tint: 0xc8a070, line: 0xffb040 },
+  { id: 5, theme: "ice", base: 2, name: "极地冰原", subtitle: "冰封航线", length: 2900, bossName: "极地破冰舰「玄冰」", fog: 0xcfe4f4, fogNear: 200, fogFar: 1000, tdFog: [120, 600], tdGround: -24, groundY: -24, sunVis: 0.6, expo: 0.82, tint: 0xd8ecff, line: 0x7ae0ff },
+  { id: 6, theme: "volcano", base: 3, name: "火山熔岩", subtitle: "焦土炼狱", length: 2900, bossName: "熔核魔神「祝融」", fog: 0x3a100c, fogNear: 120, fogFar: 720, tdFog: [95, 420], tdGround: -18, groundY: -18, sunVis: 0.55, expo: 0.92 },
+  { id: 7, theme: "jungle", base: 5, name: "丛林遗迹", subtitle: "失落神殿", length: 3000, bossName: "青铜神树「建木」", fog: 0x9ab890, fogNear: 180, fogFar: 900, tdFog: [110, 560], tdGround: -28, groundY: -28, sunVis: 0.7, expo: 0.9, tint: 0x8a7a40, line: 0x7aff9a },
+  { id: 8, theme: "strato", base: 4, name: "平流层边缘", subtitle: "天穹之缘", length: 3000, bossName: "轨道炮台「天枢」", fog: 0x2a4a8a, fogNear: 300, fogFar: 1600, tdFog: [300, 1800], tdGround: null, groundY: -40, sunVis: 0.9, expo: 0.9, tint: 0xd8dce8, line: 0x9ad8ff },
+  { id: 9, theme: "space", base: 4, name: "太空星云", subtitle: "星环远征", length: 3000, bossName: "星云主宰「赫利俄斯」", fog: 0x090614, fogNear: 260, fogFar: 1400, tdFog: [400, 2400], tdGround: null, groundY: -40, sunVis: 0.75, expo: 0.95 },
+  { id: 10, theme: "mothership", base: 5, name: "外星母舰", subtitle: "终焉决战", length: 2800, bossName: "外星母核「阿特拉斯」", fog: 0x0a1422, fogNear: 90, fogFar: 760, tdFog: [110, 560], tdGround: -36, groundY: -36, sunVis: 0, expo: 0.92 },
+  { id: 11, theme: "rift", base: 5, name: "异次元裂隙", subtitle: "虚空尽头", length: 3000, bossName: "虚空之主「混沌」", fog: 0x1a0828, fogNear: 200, fogFar: 1100, tdFog: [140, 700], tdGround: -34, groundY: -34, sunVis: 0, expo: 0.95, tint: 0x6a3aa8, line: 0xff5af0, scale: 1.15 }
 ];
 
 /* v6 俯视镜头参数：布景只能在战斗平面（y=4）以下；纵向压缩 / 横向收拢，适配俯视画面 */
@@ -455,8 +464,6 @@ const TD_CAP = 1.5;          // 布景最高点（战斗平面 y=4 以下 2.5）
 const TD_XK = 0.5;           // 横向收拢
 const TD_ZK = 0.3;           // 纵向压缩（布景间距）
 const TD_AHEAD = 85, TD_SPREAD = 230, TD_BEHIND = 48;
-const TD_FOG = [null, [120, 560], [130, 640], [95, 420], [400, 2400], [110, 560]];
-const TD_GROUND = [null, null, -16, -18, null, -36];
 const _tdBox = new THREE.Box3();
 
 export class World {
@@ -497,6 +504,7 @@ export class World {
     this.needAlign = true;
     this.startPZ = null;
     this.lp = 0;
+    this.grounds = [];
   }
 
   setQuality(q) { this.quality = q; }
@@ -518,6 +526,8 @@ export class World {
     this.cloudSeas = [];
     this.clouds = [];
     this.embers = [];
+    for (const g of this.grounds) for (const t of g.texs) t.dispose();
+    this.grounds = [];
     if (this.stars) { this.scene.remove(this.stars); this.stars.geometry.dispose(); this.stars.material.dispose(); this.stars = null; }
     while (this.group.children.length) {
       const o = this.group.children[0];
@@ -609,17 +619,20 @@ export class World {
     const dense = quality === "low" ? 0.45 : quality === "medium" ? 0.75 : quality === "ultra" ? 1.4 : 1;
     this.detail = quality === "ultra" || quality === "high" ? 1 : quality === "medium" ? 0.45 : 0.35;
     this.oct = quality === "ultra" ? 6 : quality === "high" ? 4 : quality === "medium" ? 3 : 2;
-    this.hasSun = level !== 5;
     const info = LEVELS[level - 1];
-    const tf = TD_FOG[level];
+    this.theme = info.theme;
+    this.hasSun = info.sunVis > 0;
+    const tf = info.tdFog;
     this.fogScene.fog = new THREE.Fog(info.fog, tf ? tf[0] : info.fogNear, tf ? tf[1] : info.fogFar);
-    this.capGround = TD_GROUND[level];
-
-    if (level === 1) this.buildSkySea(shadows, dense);
-    else if (level === 2) this.buildOcean(shadows, dense);
-    else if (level === 3) this.buildVolcano(shadows, dense);
-    else if (level === 4) this.buildSpace(shadows, dense);
-    else this.buildMothership(shadows, dense);
+    this.capGround = info.tdGround;
+    const T = info.theme;
+    if (T === "sky") this.buildSkySea(shadows, dense);
+    else if (T === "ocean") this.buildOcean(shadows, dense);
+    else if (T === "volcano") this.buildVolcano(shadows, dense);
+    else if (T === "space") this.buildSpace(shadows, dense);
+    else if (T === "mothership") this.buildMothership(shadows, dense);
+    else if (THEMES[T]) THEMES[T](this, shadows, dense, info);
+    else this.buildSkySea(shadows, dense);
     // v5：合并静态布景；途中大场面提前建好（避免飞行途中临时建模卡顿）
     const emits = this.recycle.map((r) => r.emit).filter(Boolean);
     for (const r of this.recycle) if (!r.billboard) compactScenery(r.obj, emits);
@@ -1244,6 +1257,12 @@ export class World {
         const r = L.obj.getObjectByName("ring");
         if (r) r.rotation.z += dt * 0.3;
       }
+    }
+    // v7：贴图地面——平面跟随镜头，贴图偏移与卷动同步（看起来是静止的大地）
+    for (const g of this.grounds) {
+      const pz = lp - (g.ahead ?? 300);
+      g.mesh.position.set(playerX * 0.05, g.y, pz);
+      for (const t of g.texs) t.offset.y = -t.repeat.y * pz / g.H + (g.drift ? this.time * g.drift : 0);
     }
     for (const c of this.cloudSeas) {
       c.material.uniforms.uTime.value += dt;
